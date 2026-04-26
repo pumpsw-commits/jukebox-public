@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+
+# Environment / Secrets
+.env
+*.env.local
+.readme_cache/
+
+# Database (user-specific)
+*.db
+*.db-journal
+*.sqlite3
+
+# Music files
+*.mp3
+*.m4a
+*.flac
+*.wav
+*.ogg
+*.opus
+*.wma
+*.aac
+*.ape
+*.aiff
+
+# Playlists (user-specific)
+*.m3u
+*.m3u8
+
+# User config
+jukebox_path_config.json
+my_playlists/
+
+# Shared folder
+~shared/
+
+# AI work cache
+training_clips/
+yt_temp/
+*.lrc
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Logs & Backups
+*.log
+logs/
+backups/
+code_backups/

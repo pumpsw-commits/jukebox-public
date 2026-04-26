@@ -1,0 +1,91 @@
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>DB Admin Console</title>
+        <style>
+            body { font-family: monospace; margin: 0; display: flex; height: 100vh; background: #222; color: #ddd; }
+            .sidebar { width: 250px; background: #333; border-right: 1px solid #444; padding: 10px; overflow-y: auto; }
+            .main { flex: 1; display: flex; flex-direction: column; padding: 10px; gap: 10px; overflow: hidden; }
+            .table-item { padding: 8px; cursor: pointer; color: #88c0d0; border-bottom: 1px solid #444; }
+            .table-item:hover { background: #444; color: #fff; }
+            textarea { width: 100%; height: 100px; background: #111; color: #0f0; border: 1px solid #555; padding: 10px; font-family: monospace; }
+            button { padding: 8px 15px; cursor: pointer; background: #0078d7; color: white; border: none; }
+            button:hover { background: #005a9e; }
+            #result-area { flex: 1; background: #1a1a1a; overflow: auto; border: 1px solid #444; padding: 10px; }
+            table { border-collapse: collapse; width: 100%; font-size: 12px; }
+            th, td { border: 1px solid #444; padding: 5px; text-align: left; white-space: nowrap; }
+            th { background: #333; position: sticky; top: 0; }
+            .error { color: #ff5555; }
+        </style>
+        <script>
+            function loadTables() {
+                fetch('/admin/api/admin/tables').then(r=>r.json()).then(tables => {
+                    document.getElementById('table-list').innerHTML = tables.map(t => 
+                        `<div class="table-item" onclick="queryTable('${t}')">📄 ${t}</div>`
+                    ).join('');
+                });
+            }
+            
+            function queryTable(tableName) {
+                const sql = `SELECT * FROM ${tableName} LIMIT 50`;
+                document.getElementById('sql-input').value = sql;
+                runQuery();
+            }
+            
+            function runQuery() {
+                const sql = document.getElementById('sql-input').value;
+                fetch('/admin/api/admin/query', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({sql: sql})
+                }).then(r=>r.json()).then(d => {
+                    const resDiv = document.getElementById('result-area');
+                    if(d.error) {
+                        resDiv.innerHTML = `<div class="error">Error: ${d.error}</div>`;
+                        return;
+                    }
+                    
+                    if(d.rows.length === 0) {
+                        resDiv.innerHTML = "<div>No results found.</div>";
+                        return;
+                    }
+                    
+                    const cols = Object.keys(d.rows[0]);
+                    let html = `<div><strong>Total: ${d.rows.length} rows</strong></div><br><table><thead><tr>`;
+                    cols.forEach(c => html += `<th>${c}</th>`);
+                    html += `</tr></thead><tbody>`;
+                    
+                    d.rows.forEach(r => {
+                        html += `<tr>`;
+                        cols.forEach(c => html += `<td>${r[c]}</td>`);
+                        html += `</tr>`;
+                    });
+                    html += `</tbody></table>`;
+                    resDiv.innerHTML = html;
+                });
+            }
+            window.onload = loadTables;
+        </script>
+    </head>
+    <body>
+        <div class="sidebar">
+            <h3 style="margin-top:0; color:#fff;">Tables</h3>
+            <div id="table-list">Loading...</div>
+            <div style="margin-top:20px; border-top:1px solid #555; padding-top:10px;">
+                <button onclick="location.href='/admin/'" style="width:100%; background:#444;">🏠 Back to Admin Main</button>
+            </div>
+        </div>
+        <div class="main">
+            <div style="display:flex; gap:10px;">
+                <textarea id="sql-input" placeholder="SELECT * FROM songs LIMIT 10"></textarea>
+                <button onclick="runQuery()" style="width:100px;">Run (Ctrl+Ent)</button>
+            </div>
+            <div id="result-area">Results will appear here...</div>
+        </div>
+        <script>
+            document.getElementById('sql-input').addEventListener('keydown', function(e) {
+                if (e.ctrlKey && e.key === 'Enter') runQuery();
+            });
+        </script>
+    </body>
+    </html>

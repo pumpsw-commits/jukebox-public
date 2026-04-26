@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>Jukebox Audio Engine Test (V1.0)</title>
+    <style>
+        body { background: #121212; color: #00ffcc; font-family: 'Segoe UI', sans-serif; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .test-container { background: #1e1e1e; border: 2px solid #333; border-radius: 15px; padding: 30px; box-shadow: 0 0 20px rgba(0,255,204,0.2); width: 800px; }
+        h2 { text-align: center; color: #fff; margin-bottom: 30px; letter-spacing: 2px; }
+        
+        /* 비주얼라이저 */
+        #visualizer { width: 100%; height: 150px; background: #000; border-radius: 10px; margin-bottom: 20px; border: 1px solid #444; }
+        
+        /* 파일 선택 및 기본 컨트롤 */
+        .io-section { display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; padding: 15px; background: #252525; border-radius: 10px; }
+        input[type="file"] { color: #888; }
+        
+        /* 슬라이더 그룹 */
+        .control-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 20px; margin-bottom: 30px; }
+        .eq-band, .fx-band { display: flex; flex-direction: column; align-items: center; }
+        .slider-label { font-size: 0.75rem; color: #888; margin-bottom: 10px; }
+        input[type="range"] { writing-mode: bt-lr; -webkit-appearance: slider-vertical; width: 8px; height: 120px; background: #333; }
+        .val-disp { margin-top: 10px; font-size: 0.8rem; font-family: monospace; }
+
+        /* FX 섹션 */
+        .fx-section { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; padding-top: 20px; border-top: 1px solid #333; }
+        .fx-knob { display: flex; flex-direction: column; align-items: center; background: #2a2a2a; padding: 10px; border-radius: 8px; }
+        .fx-knob input { -webkit-appearance: none; width: 100%; height: 4px; background: #444; margin-top: 10px; }
+        .fx-knob input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; background: #00ffcc; border-radius: 50%; }
+        
+        button { background: #00ffcc; color: #000; border: none; padding: 10px 20px; border-radius: 5px; cursor: pointer; font-weight: bold; }
+        button:hover { background: #00ccaa; }
+    </style>
+</head>
+<body>
+
+<div class="test-container">
+    <h2>🎵 AUDIO ENGINE LAB</h2>
+
+    <canvas id="visualizer"></canvas>
+
+    <div class="io-section">
+        <input type="file" id="audioFile" accept="audio/*">
+        <div id="fileInfo">파일을 선택하세요</div>
+        <button id="playBtn">PLAY / PAUSE</button>
+    </div>
+
+    <div class="control-grid">
+        <div class="eq-band">
+            <span class="slider-label">60Hz</span>
+            <input type="range" id="eq1" min="-20" max="20" value="0">
+            <span class="val-disp" id="v1">0dB</span>
+        </div>
+        <div class="eq-band">
+            <span class="slider-label">310Hz</span>
+            <input type="range" id="eq2" min="-20" max="20" value="0">
+            <span class="val-disp" id="v2">0dB</span>
+        </div>
+        <div class="eq-band">
+            <span class="slider-label">1kHz</span>
+            <input type="range" id="eq3" min="-20" max="20" value="0">
+            <span class="val-disp" id="v3">0dB</span>
+        </div>
+        <div class="eq-band">
+            <span class="slider-label">3kHz</span>
+            <input type="range" id="eq4" min="-20" max="20" value="0">
+            <span class="val-disp" id="v4">0dB</span>
+        </div>
+        <div class="eq-band">
+            <span class="slider-label">12kHz</span>
+            <input type="range" id="eq5" min="-20" max="20" value="0">
+            <span class="val-disp" id="v5">0dB</span>
+        </div>
+    </div>
+
+    <div class="fx-section">
+        <div class="fx-knob">
+            <span class="slider-label">BASS BOOST</span>
+            <input type="range" id="boost" min="0" max="20" value="0">
+            <span class="val-disp" id="vb">0</span>
+        </div>
+        <div class="fx-knob">
+            <span class="slider-label">CRYSTALIZER</span>
+            <input type="range" id="cryst" min="1" max="5" step="0.1" value="1">
+            <span class="val-disp" id="vc">1.0</span>
+        </div>
+        <div class="fx-knob">
+            <span class="slider-label">STEREO WIDE</span>
+            <input type="range" id="stereo" min="1" max="3" step="0.1" value="1">
+            <span class="val-disp" id="vs">1.0</span>
+        </div>
+        <div class="fx-knob">
+            <span class="slider-label">COMPRESSOR</span>
+            <input type="checkbox" id="comp">
+            <span class="slider-label" style="margin-top:5px">ON/OFF</span>
+        </div>
+    </div>
+</div>
+
+<script>
+    let audioCtx, source, analyzer, filters = [], boostNode, compressor;
+    const audio = new Audio();
+    const playBtn = document.getElementById('playBtn');
+    const fileInput = document.getElementById('audioFile');
+
+    // 1. 오디오 엔진 초기화
+    function initEngine() {
+        if (audioCtx) return;
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        source = audioCtx.createMediaElementSource(audio);
+        analyzer = audioCtx.createAnalyser();
+        
+        // 이퀄라이저 노드 (Peaking Filters)
+        const freqs = [60, 310, 1000, 3000, 12000];
+        filters = freqs.map(f => {
+            const node = audioCtx.createBiquadFilter();
+            node.type = 'peaking';
+            node.frequency.value = f;
+            node.Q.value = 1.0;
+            node.gain.value = 0;
+            return node;
+        });
+
+        // Bass Boost 노드 (Low Shelf)
+        boostNode = audioCtx.createBiquadFilter();
+        boostNode.type = 'lowshelf';
+        boostNode.frequency.value = 150;
+        boostNode.gain.value = 0;
+
+        // Compressor 노드
+        compressor = audioCtx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-24, audioCtx.currentTime);
+        compressor.knee.setValueAtTime(30, audioCtx.currentTime);
+        compressor.ratio.setValueAtTime(12, audioCtx.currentTime);
+        compressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
+        compressor.release.setValueAtTime(0.25, audioCtx.currentTime);
+
+        // 노드 연결: Source -> EQ -> Boost -> Analyzer -> Destination
+        let lastNode = source;
+        filters.forEach(f => { lastNode.connect(f); lastNode = f; });
+        lastNode.connect(boostNode);
+        boostNode.connect(analyzer);
+        analyzer.connect(audioCtx.destination);
+
+        drawVisualizer();
+    }
+
+    // 2. 비주얼라이저 그리기
+    function drawVisualizer() {
+        const canvas = document.getElementById('visualizer');
+        const ctx = canvas.getContext('2d');
+        const bufferLength = analyzer.frequencyBinCount;
+        const dataArray = new Uint8Array(bufferLength);
+
+        function render() {
+            requestAnimationFrame(render);
+            analyzer.getByteFrequencyData(dataArray);
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            const barWidth = (canvas.width / bufferLength) * 2.5;
+            let x = 0;
+            for (let i = 0; i < bufferLength; i++) {
+                let barHeight = dataArray[i] / 1.5;
+                ctx.fillStyle = `rgb(0, ${barHeight + 100}, 200)`;
+                ctx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
+                x += barWidth + 1;
+            }
+        }
+        render();
+    }
+
+    // 3. 이벤트 리스너 (실시간 조절)
+    fileInput.onchange = (e) => {
+        const file = e.target.files[0];
+        if (file) {
+            audio.src = URL.createObjectURL(file);
+            document.getElementById('fileInfo').innerText = file.name;
+        }
+    };
+
+    playBtn.onclick = () => {
+        initEngine();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        audio.paused ? audio.play() : audio.pause();
+    };
+
+    // EQ 슬라이더 연동
+    for (let i = 1; i <= 5; i++) {
+        document.getElementById(`eq${i}`).oninput = function() {
+            const val = this.value;
+            filters[i-1].gain.value = val;
+            document.getElementById(`v${i}`).innerText = val + 'dB';
+        };
+    }
+
+    // Bass Boost 연동
+    document.getElementById('boost').oninput = function() {
+        boostNode.gain.value = this.value;
+        document.getElementById('vb').innerText = this.value;
+    };
+
+    // Compressor 연동
+    document.getElementById('comp').onchange = function() {
+        if (this.checked) {
+            boostNode.disconnect();
+            boostNode.connect(compressor);
+            compressor.connect(analyzer);
+        } else {
+            compressor.disconnect();
+            boostNode.disconnect();
+            boostNode.connect(analyzer);
+        }
+    };
+</script>
+</body>
+</html>

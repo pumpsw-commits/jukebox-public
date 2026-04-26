@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang='ko'>
+<head>
+    <meta charset='UTF-8'>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/desktop.css') }}">
+</head>
+<body>
+    <div id="overlay-v212">
+        <div id="ui-scan" style="display:flex; flex-direction:column; align-items:center; width:1000px;">
+            <h1 style="font-size:55px; italic; color:#3b82f6;">HYPER ENGINE V212</h1>
+
+            <!-- 단계 표시 -->
+            <div style="display:flex; gap:0; width:100%; margin:15px 0 10px; border-radius:8px; overflow:hidden; font-size:13px; font-weight:bold;">
+                <div id="ph-scan" style="flex:1; padding:8px; text-align:center; background:#1e3a5f; color:#60a5fa; border-right:1px solid #333;">① 디스크 스캔</div>
+                <div id="ph-db"   style="flex:1; padding:8px; text-align:center; background:#111; color:#555; border-right:1px solid #333;">② DB 저장</div>
+                <div id="ph-done" style="flex:1; padding:8px; text-align:center; background:#111; color:#555;">③ 완료</div>
+            </div>
+
+            <!-- 단계별 상태 메시지 -->
+            <div id="scan-phase-msg" style="font-size:14px; color:#aaa; margin-bottom:8px; height:20px;">스캔 준비 중...</div>
+
+            <!-- 메인 진행 바 (디스크 스캔) -->
+            <div style="width:100%; height:20px; background:#222; border-radius:10px; overflow:hidden; margin-bottom:6px; position:relative;">
+                <div id="v212-bar" class="v212-bar-fill" style="width:0%"><div id="v212-pct-inner" class="v212-bar-text">0%</div></div>
+            </div>
+
+            <!-- DB 저장 진행 바 -->
+            <div style="width:100%; height:8px; background:#1a1a1a; border-radius:4px; overflow:hidden; margin-bottom:12px;">
+                <div id="v212-phase-bar" style="width:0%; height:100%; background:#34d399; transition:width 0.3s;"></div>
+            </div>
+
+            <!-- 스탯 -->
+            <div style="display:flex; gap:30px; margin:8px 0; font-size:15px; background:rgba(255,255,255,0.07); padding:10px 30px; border-radius:10px; font-family:monospace; width:100%; justify-content:center;">
+                <div>📂 스캔: <span id="s-tot" style="color:#60a5fa;">0</span></div>
+                <div>💾 신규: <span id="s-new" style="color:#34d399;">0</span></div>
+                <div>🔄 업데이트: <span id="s-upd" style="color:#60a5fa;">0</span></div>
+                <div>🗑 삭제: <span id="s-del" style="color:#fb7185;">0</span></div>
+                <div>⏩ 스킵: <span id="s-skip" style="color:#9ca3af;">0</span></div>
+                <div>⏱ <span id="s-time">00:00:00</span></div>
+            </div>
+
+            <!-- 코어 모니터 -->
+            <div id="v212-core-monitor" style="width:100%; display:flex; flex-direction:column; gap:5px;"></div>
+
+            <!-- 스캔 로그 -->
+            <div id="scan-log-box" style="width:100%; margin-top:10px; background:rgba(0,0,0,0.4); border-radius:6px; padding:8px 12px; font-family:monospace; font-size:12px; color:#6ee7b7; min-height:60px; text-align:left;"></div>
+
+            <button onclick="location.reload()" style="margin-top:20px; color:red; border:1px solid red; background:none; padding:10px 30px; cursor:pointer;">ABORT</button>
+        </div>
+        <div id="ui-report" style="display:none; background:#222; border:2px solid #0078d7; padding:50px; border-radius:20px; text-align:center; width:600px;">
+            <h2 style="color:#34d399; font-size:32px;">✔ 스캔 완료 보고서</h2>
+            <div id="report-text" style="font-size:20px; color:#ddd; line-height:2.2; margin:30px 0; text-align:left; padding-left:50px;"></div>
+            <button onclick="location.reload()" style="padding:15px 60px; background:#0078d7; color:white; border:none; border-radius:5px; font-size:18px; cursor:pointer;">확인 후 메인으로 복귀</button>
+        </div>
+    </div>
+
+    <div class="menu-bar win-border">
+        <div class="menu-item">파일(F)</div><div class="menu-item">편집(E)</div>
+        <div class="menu-item" onclick="toggleTools()">도구(T) ▼
+            <div id="drop-tools" class="dropdown">
+                <div class="drop-item" onclick="igniteV212()">🔍 라이브러리 정밀 스캔 및 통합</div>
+                <div class="drop-item" onclick="openRebuildModal()" style="color:#ff9944; font-weight:bold;">🔄 라이브러리 전체 재구축</div>
+                <div class="drop-item" onclick="v212purge()">🧹 마스터 DB 무결성 정밀 검사(Purge)</div>
+                <div class="drop-item" onclick="openDupModal()" style="color:#c084fc;">🔎 중복 파일 검사</div>
+                <div class="drop-item" onclick="migrateToDB()">🚚 비파괴적 DB 표준화 및 자산 수집</div>
+                <div class="drop-item" onclick="openBatchModal()" style="border-top:1px solid #444; color:#00d2ff; font-weight:bold;">🚀 가사/메타데이터 일괄 업데이트 (Batch)</div>
+                <div class="drop-item" onclick="runAssetMerge()" style="color:#ffcc00;">🔄 DB 데이터 통합 (구형 -> 신형)</div>
+            </div>
+        </div>
+        <div style="margin-left:auto; font-weight:bold; color:#0078d7;">V213 (PC MASTER)</div>
+    </div>
+
+    <div class="main-layout">
+        <div class="panel side-left win-border">
+            <div class="tab-buttons">
+                <button id="tab-btn-s" class="tab-btn" onclick="uiTab('s')">🔍 검색</button>
+                <button id="tab-btn-e" class="tab-btn" onclick="uiTab('e')">📁 내 컴퓨터</button>
+                <button id="tab-btn-l" class="tab-btn" onclick="uiTab('l')">🎤 가사</button>
+            </div>
+
+            <div style="flex:1; display:flex; flex-direction:column; overflow:hidden;">
+                
+                <div id="view-s" class="view-section">
+                    <div class="toolbar">
+                        <input type="text" id="q-v212" style="flex:1;" placeholder="검색어..." onkeypress="if(event.keyCode==13) searchV212()">
+                        <button onclick="searchV212()">검색</button>
+                    </div>
+                    <div id="res-v212" class="viewport"></div>
+                </div>
+
+                <div id="view-e" class="view-section">
+                    <div id="explorer-split-container">
+                        <div id="tree-v212" class="viewport"></div>
+                        <div class="resizer-h" id="exp-resizer"></div>
+                        <div id="files-v212" class="viewport" ondragover="event.preventDefault()"></div>
+                    </div>
+                </div>
+
+                <div id="view-l" class="view-section">
+                    <div style="padding:10px; background:#f0f0f0; border-bottom:1px solid #ccc; display:flex; gap:5px;">
+                        <input type="text" id="v212-ai-inst" placeholder="AI 지시사항 (예: 원문은 스페인어입니다. 영어로 번역해 주세요.)" style="flex:1; padding:5px; border:1px solid #ccc;">
+                        <button class="tool-btn" onclick="retryLyricsAI(true)">재요청</button>
+                        <button class="tool-btn" style="background:#fdd; border-color:#f88; color:#c00;" onclick="abortLyricsAI()">중단</button>
+                    </div>
+                    <div id="lyrics-view">재생 중인 노래의 가사가 여기에 표시됩니다.</div>
+                </div>
+
+            </div>
+        </div>
+
+        <div class="panel win-border">
+            <div style="height:100%; display:flex; flex-direction:column; overflow:hidden;">
+                <div class="toolbar">
+                    <span id="nav-v212" style="font-weight:bold;">보관소: <span id="root-display">-</span></span>
+                    <div style="margin-left:auto; display:flex; gap:3px;">
+                        <button class="tool-btn" onclick="winAtomicClear()">✨ 빈 리스트</button>
+                        <button class="tool-btn" onclick="winNewFolder()">📁 새 폴더</button>
+                        <button class="tool-btn" onclick="winDeleteSelected()">🗑️ 삭제</button>
+                        <button class="tool-btn" id="btn-auto-gen" onclick="winSmartAutoGenerate()" style="color:#0078d7; font-weight:bold;">⚡ 자동 생성</button>
+                        <button class="tool-btn" onclick="refreshStV212()" style="margin-left:10px; background:#e5f1fb; border-color:#0078d7;">🔄 새로고침</button>
+                        <button class="tool-btn" onclick="changeStorageRoot()">⚙ 경로변경</button>
+                    </div>
+                </div>
+                <div id="storage-v212" class="viewport"></div>
+                
+                <div id="editor-container">
+                    <div class="toolbar" style="background:#f0f7ff;">
+                        <span id="title-v212" style="color:#005a9e; font-weight:bold;">♬ 플레이리스트 에디터</span>
+                        <div style="margin-left:auto; display:flex; gap:3px;">
+                            <button class="tool-btn" onclick="removeSelected()">❌ 선택삭제</button>
+                            <button class="tool-btn" onclick="v212Save(true)">💾 덮어쓰기</button>
+                            <button class="tool-btn" onclick="v212Save(false)">💾 새 이름</button>
+                        </div>
+                    </div>
+                    <div id="editor-v212" class="viewport" tabindex="0" onkeydown="onEditorKeyDown(event)" ondragover="event.preventDefault()" ondrop="onDropToEditor(event)"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div id="footer-control" class="footer-play win-border" onclick="playV212WebStart()">
+        <span id="play-btn-text">▶ 마스터 통합 재생 (클릭 시 웹 플레이어 시작)</span>
+        <div id="player-title"></div>
+        <div id="web-player-control" onclick="event.stopPropagation()" style="flex-direction:column; gap:5px;">
+            <div style="display:flex; width:100%; align-items:center; justify-content:center; gap:15px;">
+                <button class="ctrl-btn" onclick="playPrevSong()">⏮</button>
+                <audio id="audio-engine" controls onended="playNextSong()" ontimeupdate="updateLyricsSync()" style="flex:1"></audio>
+                <button class="ctrl-btn" onclick="playNextSong()">⏭</button>
+            </div>
+            <div style="display:flex; gap:20px; align-items:center; color:#ccc; font-size:13px; margin-top:5px;">
+                <!-- 1. 재생 속도 (브라우저 자체 기능) -->
+                <div style="display:flex; align-items:center; gap:5px;">
+                    <span>⚡ 속도</span>
+                    <input type="range" id="tempo-slider" min="0.5" max="1.5" step="0.01" value="1.0" oninput="setTempo(this.value)" style="width:100px; cursor:pointer;">
+                    <span id="tempo-display" style="min-width:35px; text-align:right; font-family:monospace;">1.0x</span>
+                </div>
+                
+                <!-- 2. 키(Pitch) 조절 (서버 FFmpeg 기능) -->
+                <div style="display:flex; align-items:center; gap:5px;">
+                    <span>🎤 키</span>
+                    <button onclick="changePitch(-1)" style="cursor:pointer; background:#444; color:white; border:none; border-radius:3px; padding:2px 8px;">-</button>
+                    <span id="server-pitch-display" style="min-width:30px; text-align:center; font-weight:bold; color:#00d2ff;">0</span>
+                    <button onclick="changePitch(1)" style="cursor:pointer; background:#444; color:white; border:none; border-radius:3px; padding:2px 8px;">+</button>
+                </div>
+
+                 <div style="display:flex; align-items:center; gap:5px;" title="켜면 속도 조절 시 음정도 같이 변합니다 (LP판 효과)">
+                    <input type="checkbox" id="vinyl-mode" onchange="toggleVinyl(this.checked)" style="cursor:pointer;">
+                    <span>Vinyl Mode</span>
+                </div>
+
+                <!-- EQ Button -->
+                <div style="margin-left:auto;">
+                    <button id="eq-open-btn" onclick="toggleDesktopEQ()" title="이퀄라이저 열기"
+                        style="background:rgba(0,255,204,0.08); border:1px solid rgba(0,255,204,0.35); color:#00ffcc;
+                               padding:4px 14px; border-radius:5px; cursor:pointer; font-size:0.82rem; font-weight:bold;
+                               letter-spacing:0.5px; transition:all 0.2s;">
+                        🎛️ EQ
+                    </button>
+                    <span id="eq-active-dot" style="display:inline-block; width:6px; height:6px; border-radius:50%;
+                          background:#444; vertical-align:middle; margin-left:4px; transition:all 0.3s;"></span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Duplicates Modal -->
+    <div id="dup-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.75); z-index:9999; align-items:center; justify-content:center;">
+        <div style="width:750px; max-width:95%; max-height:85vh; background:#1a1a1a; border-radius:10px; border:1px solid #c084fc; display:flex; flex-direction:column; overflow:hidden;">
+            <!-- Header -->
+            <div style="padding:16px 20px; background:#111; border-bottom:1px solid #333; display:flex; align-items:center; justify-content:space-between;">
+                <h3 style="margin:0; color:#c084fc;">🔎 중복 파일 검사</h3>
+                <button onclick="document.getElementById('dup-modal').style.display='none'"
+                    style="background:none; border:none; color:#888; font-size:1.2rem; cursor:pointer;">✕</button>
+            </div>
+            <!-- 결과 요약 -->
+            <div style="padding:8px 16px; background:#1a1a2a; border-bottom:1px solid #333; font-size:0.85rem; color:#c084fc;">
+                📁 파일명+상위폴더 기준 중복 그룹:
+                <span id="dup-cnt-a" style="background:#c084fc; color:#000; border-radius:10px; padding:1px 9px; font-weight:bold; margin-left:5px;">0</span>
+            </div>
+            <!-- Status bar -->
+            <div id="dup-status" style="padding:8px 16px; font-size:0.82rem; color:#888; background:#111; border-bottom:1px solid #222;">
+                검사 버튼을 눌러 시작하세요.
+            </div>
+            <!-- Results -->
+            <div id="dup-results" style="flex:1; overflow-y:auto; padding:10px 16px; font-size:0.85rem;"></div>
+            <!-- Footer -->
+            <div style="padding:12px 16px; background:#111; border-top:1px solid #333; display:flex; gap:8px; justify-content:flex-end;">
+                <button onclick="runDupCheck()" id="btn-dup-check"
+                    style="padding:8px 22px; background:#c084fc; color:#000; border:none; border-radius:4px; cursor:pointer; font-weight:bold;">검사 시작</button>
+                <button onclick="document.getElementById('dup-modal').style.display='none'"
+                    style="padding:8px 18px; background:#444; color:#fff; border:none; border-radius:4px; cursor:pointer;">닫기</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Rebuild Modal -->
+    <div id="rebuild-modal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.7); z-index:9999; align-items:center; justify-content:center;">
+        <div style="width:600px; max-width:90%; background:#222; padding:25px; border-radius:10px; border:1px solid #ff9944; box-shadow:0 10px 30px rgba(0,0,0,0.8); display:flex; flex-direction:column; gap:15px;">
+            <h3 style="color:#ff9944; margin:0; border-bottom:1px solid #444; padding-bottom:10px;">🔄 라이브러리 전체 재구축</h3>
+            <p style="color:#ccc; font-size:0.9rem; margin:0;">
+                지정한 경로의 <b style="color:#fff;">songs 테이블 데이터를 삭제</b>하고 전체 재스캔합니다.<br>
+                드라이브 단위로 나눠서 실행하는 것을 권장합니다. (예: D:\, E:\)
+            </p>
+            <div style="background:#333; padding:12px; border-radius:5px;">
+                <label style="color:#aaa; font-size:0.85rem;">재구축 대상 경로</label>
+                <div style="display:flex; gap:8px; margin-top:6px;">
+                    <input type="text" id="rebuild-path" placeholder="예: D:\ 또는 D:\Music"
+                        style="flex:1; padding:7px 10px; background:#111; color:#fff; border:1px solid #555; border-radius:4px; font-size:0.95rem;">
+                    <button onclick="pickRebuildDrive()" style="padding:7px 14px; background:#444; color:#fff; border:none; border-radius:4px; cursor:pointer;">드라이브 선택</button>
+                </div>
+                <!-- 드라이브 빠른 선택 -->
+                <div id="rebuild-drive-list" style="display:none; margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;"></div>
+            </div>
+            <div style="background:#1a1a1a; border-radius:5px; padding:12px;">
+                <div style="display:flex; justify-content:space-between; font-size:0.85rem; color:#888; margin-bottom:6px;">
+                    <span id="rebuild-status-text">대기 중</span>
+                    <span>처리: <span id="rebuild-count" style="color:#ff9944;">0</span>곡</span>
+                </div>
+                <div style="width:100%; height:8px; background:#333; border-radius:4px; overflow:hidden; margin-bottom:8px;">
+                    <div id="rebuild-bar" style="width:0%; height:100%; background:#ff9944; transition:width 0.4s;"></div>
+                </div>
+                <div id="rebuild-log" style="height:80px; overflow-y:auto; font-family:monospace; font-size:0.78rem; color:#0f0; white-space:pre-wrap;"></div>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+                <button onclick="startRebuild()" id="btn-rebuild-start"
+                    style="padding:9px 24px; background:#ff9944; color:#000; border:none; border-radius:4px; cursor:pointer; font-weight:bold;">재구축 시작</button>
+                <button onclick="document.getElementById('rebuild-modal').style.display='none'"
+                    style="padding:9px 20px; background:#444; color:#fff; border:none; border-radius:4px; cursor:pointer;">닫기</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Batch Update Modal -->
+    <div id="batch-modal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.7); z-index:9999; align-items:center; justify-content:center;">
+        <div class="modal-box" style="width:700px; max-width:90%; background:#222; padding:20px; border-radius:10px; border:1px solid #444; box-shadow:0 10px 30px rgba(0,0,0,0.8); display:flex; flex-direction:column;">
+            <h3 style="color:#00d2ff; margin-top:0; border-bottom:1px solid #444; padding-bottom:10px;">🚀 가사 및 메타데이터 일괄 업데이트</h3>
+            <p style="color:#ccc; font-size:0.9rem;">현재 폴더(및 하위 폴더)의 모든 음악 파일을 스캔하여,<br>1. DB에 등록되지 않은 곡은 추가하고<br>2. 가사가 없는 곡은 인터넷에서 검색하여 저장합니다. (AI 미사용)</p>
+            
+            <div style="margin:20px 0; background:#333; padding:15px; border-radius:5px;">
+                <div style="margin-bottom:10px; color:#fff; font-weight:bold; font-size:0.9rem;">
+                    타겟 경로: <input type="text" id="batch-input-path" style="width:300px; padding:5px; background:#333; color:#fff; border:1px solid #555; margin-left:10px;">
+                </div>
+                <div style="display:flex; gap:10px;">
+                    <button onclick="startBatchUpdate()" id="btn-batch-start" style="flex:1; padding:10px; background:#0078d7; color:white; border:none; border-radius:4px; cursor:pointer; font-weight:bold;">작업 시작</button>
+                    <button onclick="stopBatchUpdate()" id="btn-batch-stop" style="flex:1; padding:10px; background:#cc0000; color:white; border:none; border-radius:4px; cursor:pointer; display:none; font-weight:bold;">작업 중지</button>
+                </div>
+            </div>
+
+            <div style="background:#111; padding:10px; border-radius:4px;">
+                <div style="display:flex; justify-content:space-between; font-size:0.85rem; color:#888; margin-bottom:5px;">
+                    <span id="batch-status-text">Ready</span>
+                    <span>Success: <span id="batch-suc" style="color:#4caf50">0</span> | Skip: <span id="batch-skip" style="color:#ffeb3b">0</span> | Fail: <span id="batch-fail" style="color:#f44336">0</span></span>
+                </div>
+                <div style="width:100%; height:10px; background:#333; border-radius:5px; overflow:hidden; margin-bottom:10px;">
+                    <div id="batch-bar" style="width:0%; height:100%; background:#00d2ff; transition:width 0.3s;"></div>
+                </div>
+                <!-- Core Status Grid -->
+                <div id="batch-cores" style="display:grid; grid-template-columns: repeat(4, 1fr); gap:5px; margin-bottom:10px;"></div>
+                
+                <div id="batch-log" style="height:150px; overflow-y:auto; font-family:monospace; font-size:0.8rem; color:#0f0; border-top:1px solid #333; padding-top:5px; white-space:pre-wrap;"></div>
+            </div>
+            
+            <div style="text-align:right; margin-top:15px;">
+                <button onclick="document.getElementById('batch-modal').style.display='none'" style="padding:8px 20px; background:#444; color:white; border:none; border-radius:4px; cursor:pointer;">닫기</button>
+            </div>
+        </div>
+    </div>
+    <!-- ═══════════════════════════════════════════════════════════
+         [EQ PANEL] 이퀄라이저 패널 – 버튼 클릭 시만 표시되는 플로팅 패널
+         ═══════════════════════════════════════════════════════════ -->
+    <div id="eq-desktop-panel" style="
+        display:none; position:fixed; bottom:110px; right:20px;
+        width:460px; background:#0e0e0e; border:1px solid #2a2a2a;
+        border-radius:10px; box-shadow:0 8px 40px rgba(0,0,0,0.85);
+        z-index:5000; flex-direction:column; overflow:hidden;
+        font-family:'Segoe UI', sans-serif; user-select:none;">
+
+        <!-- Header (드래그 핸들) -->
+        <div id="eq-drag-handle" style="
+            display:flex; align-items:center; justify-content:space-between;
+            padding:8px 14px; background:#161616; border-bottom:1px solid #222;
+            cursor:move;">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span style="color:#00ffcc; font-weight:bold; font-size:0.82rem; letter-spacing:1px;">🎛️ AUDIO ENGINE</span>
+                <span id="eq-d-status-dot" style="width:7px; height:7px; border-radius:50%; background:#333; display:inline-block;"></span>
+            </div>
+            <span style="font-size:0.68rem; color:#333;">🎛️ 버튼으로 닫기</span>
+        </div>
+
+        <!-- Visualizer -->
+        <canvas id="eq-d-visualizer" style="width:100%; height:60px; background:#000; display:block; flex-shrink:0;"></canvas>
+
+        <!-- Presets -->
+        <div style="display:flex; gap:5px; padding:7px 12px; background:#111; flex-shrink:0; overflow-x:auto;">
+            <button class="eq-d-preset" onclick="dApplyPreset('flat')"      style="background:#1e1e1e; border:1px solid #333; color:#666; padding:3px 10px; border-radius:11px; font-size:0.71rem; cursor:pointer; white-space:nowrap; transition:all 0.15s;">⬜ Flat</button>
+            <button class="eq-d-preset" onclick="dApplyPreset('pop')"       style="background:#1e1e1e; border:1px solid #333; color:#666; padding:3px 10px; border-radius:11px; font-size:0.71rem; cursor:pointer; white-space:nowrap; transition:all 0.15s;">🎤 Pop</button>
+            <button class="eq-d-preset" onclick="dApplyPreset('rock')"      style="background:#1e1e1e; border:1px solid #333; color:#666; padding:3px 10px; border-radius:11px; font-size:0.71rem; cursor:pointer; white-space:nowrap; transition:all 0.15s;">🎸 Rock</button>
+            <button class="eq-d-preset" onclick="dApplyPreset('jazz')"      style="background:#1e1e1e; border:1px solid #333; color:#666; padding:3px 10px; border-radius:11px; font-size:0.71rem; cursor:pointer; white-space:nowrap; transition:all 0.15s;">🎷 Jazz</button>
+            <button class="eq-d-preset" onclick="dApplyPreset('bass')"      style="background:#1e1e1e; border:1px solid #333; color:#666; padding:3px 10px; border-radius:11px; font-size:0.71rem; cursor:pointer; white-space:nowrap; transition:all 0.15s;">🔊 Bass+</button>
+            <button class="eq-d-preset" onclick="dApplyPreset('vocal')"     style="background:#1e1e1e; border:1px solid #333; color:#666; padding:3px 10px; border-radius:11px; font-size:0.71rem; cursor:pointer; white-space:nowrap; transition:all 0.15s;">🎙 Vocal</button>
+            <button class="eq-d-preset" onclick="dApplyPreset('classical')" style="background:#1e1e1e; border:1px solid #333; color:#666; padding:3px 10px; border-radius:11px; font-size:0.71rem; cursor:pointer; white-space:nowrap; transition:all 0.15s;">🎻 Classic</button>
+        </div>
+
+        <!-- 5-Band EQ Sliders -->
+        <div style="display:flex; justify-content:space-around; align-items:flex-end; padding:10px 16px 6px; background:#0f0f0f;">
+            <!-- Band template: repeated 5 times -->
+            <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+                <span id="eq-d-db-0" style="font-size:0.62rem; color:#00ffcc; font-family:monospace; width:36px; text-align:center;">0dB</span>
+                <input type="range" id="eq-d-s0" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                    style="writing-mode:vertical-lr; direction:rtl; width:24px; height:90px; accent-color:#00ffcc; cursor:pointer;"
+                    oninput="dSetBand(0,this.value)">
+                <span style="font-size:0.6rem; color:#555;">60Hz</span>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+                <span id="eq-d-db-1" style="font-size:0.62rem; color:#00ffcc; font-family:monospace; width:36px; text-align:center;">0dB</span>
+                <input type="range" id="eq-d-s1" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                    style="writing-mode:vertical-lr; direction:rtl; width:24px; height:90px; accent-color:#00ffcc; cursor:pointer;"
+                    oninput="dSetBand(1,this.value)">
+                <span style="font-size:0.6rem; color:#555;">310Hz</span>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+                <span id="eq-d-db-2" style="font-size:0.62rem; color:#00ffcc; font-family:monospace; width:36px; text-align:center;">0dB</span>
+                <input type="range" id="eq-d-s2" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                    style="writing-mode:vertical-lr; direction:rtl; width:24px; height:90px; accent-color:#00ffcc; cursor:pointer;"
+                    oninput="dSetBand(2,this.value)">
+                <span style="font-size:0.6rem; color:#555;">1kHz</span>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+                <span id="eq-d-db-3" style="font-size:0.62rem; color:#00ffcc; font-family:monospace; width:36px; text-align:center;">0dB</span>
+                <input type="range" id="eq-d-s3" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                    style="writing-mode:vertical-lr; direction:rtl; width:24px; height:90px; accent-color:#00ffcc; cursor:pointer;"
+                    oninput="dSetBand(3,this.value)">
+                <span style="font-size:0.6rem; color:#555;">3.5kHz</span>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+                <span id="eq-d-db-4" style="font-size:0.62rem; color:#00ffcc; font-family:monospace; width:36px; text-align:center;">0dB</span>
+                <input type="range" id="eq-d-s4" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                    style="writing-mode:vertical-lr; direction:rtl; width:24px; height:90px; accent-color:#00ffcc; cursor:pointer;"
+                    oninput="dSetBand(4,this.value)">
+                <span style="font-size:0.6rem; color:#555;">12kHz</span>
+            </div>
+
+            <!-- Divider -->
+            <div style="width:1px; height:90px; background:#1e1e1e; align-self:center;"></div>
+
+            <!-- Bass Boost -->
+            <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+                <span id="eq-d-db-boost" style="font-size:0.62rem; color:#ff9944; font-family:monospace; width:36px; text-align:center;">+0</span>
+                <input type="range" id="eq-d-boost" orient="vertical" min="0" max="15" value="0" step="0.5"
+                    style="writing-mode:vertical-lr; direction:rtl; width:24px; height:90px; accent-color:#ff9944; cursor:pointer;"
+                    oninput="dSetBoost(this.value)">
+                <span style="font-size:0.6rem; color:#ff9944;">BASS+</span>
+            </div>
+        </div>
+
+        <!-- FX Row -->
+        <div style="display:flex; gap:8px; padding:7px 12px 10px; background:#111; border-top:1px solid #1a1a1a;">
+
+            <!-- Stereo Wide -->
+            <div style="flex:1; background:#181818; border-radius:6px; padding:6px 9px; border:1px solid #222;">
+                <div style="display:flex; justify-content:space-between; margin-bottom:5px;">
+                    <span style="font-size:0.63rem; color:#88aaff;">↔ WIDE</span>
+                    <span id="eq-d-wide-val" style="font-size:0.63rem; color:#88aaff; font-family:monospace;">1.0x</span>
+                </div>
+                <input type="range" id="eq-d-stereo" min="0" max="1" step="0.05" value="0"
+                    style="width:100%; height:3px; accent-color:#88aaff; cursor:pointer;"
+                    oninput="dSetStereo(this.value)">
+            </div>
+
+            <!-- Reverb -->
+            <div style="flex:1; background:#181818; border-radius:6px; padding:6px 9px; border:1px solid #222;">
+                <div style="display:flex; justify-content:space-between; margin-bottom:5px;">
+                    <span style="font-size:0.63rem; color:#cc88ff;">🌊 REVERB</span>
+                    <span id="eq-d-reverb-val" style="font-size:0.63rem; color:#cc88ff; font-family:monospace;">0%</span>
+                </div>
+                <input type="range" id="eq-d-reverb" min="0" max="1" step="0.05" value="0"
+                    style="width:100%; height:3px; accent-color:#cc88ff; cursor:pointer;"
+                    oninput="dSetReverb(this.value)">
+            </div>
+
+            <!-- Presence -->
+            <div style="flex:1; background:#181818; border-radius:6px; padding:6px 9px; border:1px solid #222;">
+                <div style="display:flex; justify-content:space-between; margin-bottom:5px;">
+                    <span style="font-size:0.63rem; color:#44ffaa;">✨ PRES</span>
+                    <span id="eq-d-presence-val" style="font-size:0.63rem; color:#44ffaa; font-family:monospace;">0dB</span>
+                </div>
+                <input type="range" id="eq-d-presence" min="-6" max="6" step="0.5" value="0"
+                    style="width:100%; height:3px; accent-color:#44ffaa; cursor:pointer;"
+                    oninput="dSetPresence(this.value)">
+            </div>
+
+            <!-- Compressor toggle -->
+            <div style="flex:0 0 auto; background:#181818; border-radius:6px; padding:6px 12px;
+                        border:1px solid #222; display:flex; flex-direction:column; align-items:center; gap:5px;">
+                <span style="font-size:0.63rem; color:#ffcc44;">⚡ COMP</span>
+                <label style="display:flex; align-items:center; cursor:pointer; position:relative; width:32px; height:18px;">
+                    <input type="checkbox" id="eq-d-comp" onchange="dSetCompressor(this.checked)"
+                        style="opacity:0; width:0; height:0; position:absolute;">
+                    <span id="eq-d-comp-bg"  style="position:absolute; inset:0; background:#2a2a2a; border-radius:9px; transition:background 0.2s;"></span>
+                    <span id="eq-d-comp-dot" style="position:absolute; left:2px; top:2px; width:14px; height:14px;
+                          background:#555; border-radius:50%; transition:left 0.2s, background 0.2s;"></span>
+                </label>
+            </div>
+        </div>
+
+        <!-- Karaoke Line (현재 가사 한 줄) -->
+        <div style="padding:8px 16px 10px; background:#0a0a0a; border-top:1px solid #181818; text-align:center; min-height:48px;">
+            <div id="eq-d-lyric-prev" style="font-size:0.72rem; color:#2a2a2a; margin-bottom:5px; height:18px; overflow:hidden; transition:all 0.3s;"></div>
+            <div id="eq-d-lyric-curr" style="font-size:0.95rem; color:#00ffcc; font-weight:500;
+                text-shadow:0 0 10px rgba(0,255,204,0.4); line-height:1.4; transition:all 0.3s;"></div>
+            <div id="eq-d-lyric-next" style="font-size:0.72rem; color:#2a2a2a; margin-top:5px; height:18px; overflow:hidden; transition:all 0.3s;"></div>
+        </div>
+    </div>
+
+    <script>
+        const SYSTEM_CORES = {{ system_cores }};
+    </script>
+    <script src="{{ url_for('static', filename='js/desktop.js') }}"></script>
+(function(){
+    'use strict';
+
+    // ── 상태 ─────────────────────────────────────────────────────────
+    let _ctx=null, _src=null, _analyser=null;
+    let _filters=[], _boost=null, _presence=null;
+    let _compressor=null, _splitter=null, _merger=null;
+    let _delL=null, _delR=null, _convolver=null;
+    let _reverbGain=null, _dryGain=null;
+    let _init=false, _open=false, _rafId=null, _lyricTimer=null;
+    let _stereoAmt=0, _reverbAmt=0, _compOn=false;
+
+    const FREQS=[60,310,1000,3500,12000], QS=[1.2,1.0,1.0,1.2,1.5];
+    const PRESETS={
+        flat:     {b:[0,0,0,0,0],       bass:0,  pres:0 },
+        pop:      {b:[-1,2,4,3,2],      bass:2,  pres:3 },
+        rock:     {b:[4,2,-1,3,4],      bass:4,  pres:2 },
+        jazz:     {b:[3,2,0,1,2],       bass:3,  pres:0 },
+        bass:     {b:[8,5,-1,-2,-1],    bass:8,  pres:-1},
+        vocal:    {b:[-2,-1,3,5,3],     bass:0,  pres:5 },
+        classical:{b:[3,1,0,1,3],       bass:2,  pres:1 },
+    };
+
+    // ── 초기화 ────────────────────────────────────────────────────────
+    function _initEngine(){
+        if(_init) return true;
+        const a = document.getElementById('audio-engine');
+        if(!a){ console.warn('[EQ-D] audio-engine not found'); return false; }
+        try{
+            _ctx = new (window.AudioContext||window.webkitAudioContext)();
+            _src = _ctx.createMediaElementSource(a);
+            _analyser = _ctx.createAnalyser();
+            _analyser.fftSize=256; _analyser.smoothingTimeConstant=0.8;
+
+            _filters = FREQS.map((f,i)=>{
+                const n=_ctx.createBiquadFilter();
+                n.type='peaking'; n.frequency.value=f;
+                n.Q.value=QS[i]; n.gain.value=0; return n;
+            });
+            _boost=_ctx.createBiquadFilter();
+            _boost.type='lowshelf'; _boost.frequency.value=200; _boost.gain.value=0;
+
+            _presence=_ctx.createBiquadFilter();
+            _presence.type='peaking'; _presence.frequency.value=3000;
+            _presence.Q.value=0.8; _presence.gain.value=0;
+
+            _compressor=_ctx.createDynamicsCompressor();
+            _compressor.threshold.value=-24; _compressor.knee.value=30;
+            _compressor.ratio.value=10; _compressor.attack.value=0.003;
+            _compressor.release.value=0.25;
+
+            _splitter=_ctx.createChannelSplitter(2);
+            _merger=_ctx.createChannelMerger(2);
+            _delL=_ctx.createDelay(0.02); _delR=_ctx.createDelay(0.02);
+            _delL.delayTime.value=0; _delR.delayTime.value=0;
+
+            _convolver=_ctx.createConvolver();
+            _reverbGain=_ctx.createGain(); _reverbGain.gain.value=0;
+            _dryGain=_ctx.createGain();    _dryGain.gain.value=1;
+            _buildImpulse(1.8,3);
+
+            // 체인 연결
+            let c=_src;
+            _filters.forEach(f=>{c.connect(f);c=f;});
+            c.connect(_boost); _boost.connect(_presence);
+            _presence.connect(_splitter);
+            _splitter.connect(_delL,0); _splitter.connect(_delR,1);
+            _delL.connect(_merger,0,0); _delR.connect(_merger,0,1);
+            _merger.connect(_dryGain); _merger.connect(_convolver);
+            _convolver.connect(_reverbGain);
+            _dryGain.connect(_compressor); _reverbGain.connect(_compressor);
+            _compressor.connect(_analyser); _analyser.connect(_ctx.destination);
+
+            _init=true; console.log('[EQ-D] Engine initialized');
+            return true;
+        }catch(e){ console.error('[EQ-D] Init failed:',e); return false; }
+    }
+
+    function _buildImpulse(dur,decay){
+        if(!_ctx||!_convolver) return;
+        const sr=_ctx.sampleRate, len=sr*dur;
+        const buf=_ctx.createBuffer(2,len,sr);
+        for(let ch=0;ch<2;ch++){
+            const d=buf.getChannelData(ch);
+            for(let i=0;i<len;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/len,decay);
+        }
+        _convolver.buffer=buf;
+    }
+
+    // ── 컨트롤 함수들 ──────────────────────────────────────────────────
+    window.dSetBand=function(i,v){
+        v=parseFloat(v);
+        if(_filters[i]) _filters[i].gain.value=v;
+        const el=document.getElementById('eq-d-db-'+i);
+        if(el) el.textContent=(v>=0?'+':'')+v.toFixed(1)+'dB';
+        _updateDot();
+    };
+    window.dSetBoost=function(v){
+        v=parseFloat(v);
+        if(_boost) _boost.gain.value=v;
+        const el=document.getElementById('eq-d-db-boost');
+        if(el) el.textContent=(v>=0?'+':'')+v.toFixed(1);
+        _updateDot();
+    };
+    window.dSetPresence=function(v){
+        v=parseFloat(v);
+        if(_presence) _presence.gain.value=v;
+        const el=document.getElementById('eq-d-presence-val');
+        if(el) el.textContent=(v>=0?'+':'')+v.toFixed(1)+'dB';
+        _updateDot();
+    };
+    window.dSetStereo=function(v){
+        v=parseFloat(v); _stereoAmt=v;
+        if(_delL) _delL.delayTime.value=v*0.012;
+        if(_delR) _delR.delayTime.value=v*0.0084;
+        const el=document.getElementById('eq-d-wide-val');
+        if(el) el.textContent=(1+v).toFixed(1)+'x';
+        _updateDot();
+    };
+    window.dSetReverb=function(v){
+        v=parseFloat(v); _reverbAmt=v;
+        if(_reverbGain) _reverbGain.gain.value=v*0.6;
+        if(_dryGain)    _dryGain.gain.value=1-v*0.3;
+        const el=document.getElementById('eq-d-reverb-val');
+        if(el) el.textContent=Math.round(v*100)+'%';
+        _updateDot();
+    };
+    window.dSetCompressor=function(on){
+        _compOn=on;
+        if(_compressor){ _compressor.ratio.value=on?10:1; _compressor.threshold.value=on?-24:0; }
+        const bg=document.getElementById('eq-d-comp-bg');
+        const dot=document.getElementById('eq-d-comp-dot');
+        if(on){ if(bg) bg.style.background='#ffcc44'; if(dot){dot.style.left='16px';dot.style.background='#fff';} }
+        else  { if(bg) bg.style.background='#2a2a2a'; if(dot){dot.style.left='2px'; dot.style.background='#555';} }
+        _updateDot();
+    };
+
+    // ── 프리셋 ────────────────────────────────────────────────────────
+    window.dApplyPreset=function(name){
+        if(!_init&&!_initEngine()) return;
+        if(_ctx&&_ctx.state==='suspended') _ctx.resume();
+        const p=PRESETS[name]; if(!p) return;
+        p.b.forEach((v,i)=>{ const s=document.getElementById('eq-d-s'+i); if(s){s.value=v; dSetBand(i,v);} });
+        const bs=document.getElementById('eq-d-boost');    if(bs){bs.value=p.bass; dSetBoost(p.bass);}
+        const ps=document.getElementById('eq-d-presence'); if(ps){ps.value=p.pres; dSetPresence(p.pres);}
+        document.querySelectorAll('.eq-d-preset').forEach(btn=>{
+            btn.style.background='#1e1e1e'; btn.style.color='#666'; btn.style.borderColor='#333';
+        });
+        const active=document.querySelector(`.eq-d-preset[onclick="dApplyPreset('${name}')"]`);
+        if(active){active.style.background='#003830';active.style.color='#00ffcc';active.style.borderColor='#00ffcc';}
+    };
+
+    // ── 비주얼라이저 ──────────────────────────────────────────────────
+    function _drawViz(){
+        if(!_open||!_analyser) return;
+        _rafId=requestAnimationFrame(_drawViz);
+        const cv=document.getElementById('eq-d-visualizer'); if(!cv) return;
+        const ctx=cv.getContext('2d');
+        const W=cv.offsetWidth, H=cv.offsetHeight;
+        if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H;}
+        const buf=new Uint8Array(_analyser.frequencyBinCount);
+        _analyser.getByteFrequencyData(buf);
+        ctx.fillStyle='#000'; ctx.fillRect(0,0,W,H);
+        const n=Math.min(buf.length,100), bw=W/n-0.8;
+        for(let i=0;i<n;i++){
+            const t=buf[i]/255, bh=t*H;
+            const hue=148+i*0.7;
+            const g=ctx.createLinearGradient(0,H-bh,0,H);
+            g.addColorStop(0,`hsla(${hue},100%,62%,0.92)`);
+            g.addColorStop(1,`hsla(${hue},100%,28%,0.55)`);
+            ctx.fillStyle=g;
+            ctx.fillRect(i*(bw+0.8),H-bh,bw,bh);
+        }
+    }
+
+    // ── 가사 동기화 ────────────────────────────────────────────────────
+    function _pollLyric(){
+        if(!_open) return;
+        try{
+            // desktop.js가 #lyrics-view 안에 현재 강조 라인을 .active/.current 클래스로 표시한다고 가정
+            const lv=document.getElementById('lyrics-view');
+            const all=lv?lv.querySelectorAll('.lyric-line, .lrc-line, [data-ts]'):[];
+            const activeEl=lv?lv.querySelector('.lyric-line.active,.lyric-line.current,.lrc-line.active,[data-ts].active'):null;
+            const prev=document.getElementById('eq-d-lyric-prev');
+            const curr=document.getElementById('eq-d-lyric-curr');
+            const next=document.getElementById('eq-d-lyric-next');
+            if(!curr) return;
+            const getText=el=>el?(el.textContent||'').replace(/^\[[\d:\.]+\]/,'').trim():'';
+            if(activeEl){
+                const idx=Array.from(all).indexOf(activeEl);
+                curr.textContent=getText(activeEl);
+                if(prev) prev.textContent=idx>0?getText(all[idx-1]):'';
+                if(next) next.textContent=idx<all.length-1?getText(all[idx+1]):'';
+            } else {
+                const titleEl=document.getElementById('player-title');
+                curr.textContent=titleEl?titleEl.textContent:'';
+                if(prev) prev.textContent='';
+                if(next) next.textContent='';
+            }
+        }catch(e){}
+        _lyricTimer=setTimeout(_pollLyric,400);
+    }
+
+    // ── 패널 열기/닫기 ────────────────────────────────────────────────
+    window.toggleDesktopEQ=function(){
+        _open ? closeDesktopEQ() : openDesktopEQ();
+    };
+    window.openDesktopEQ=function(){
+        if(!_initEngine()){
+            alert('먼저 곡을 재생한 후 EQ를 켜 주세요.');
+            return;
+        }
+        if(_ctx.state==='suspended') _ctx.resume();
+        _open=true;
+        const p=document.getElementById('eq-desktop-panel');
+        if(p) p.style.display='flex';
+        const btn=document.getElementById('eq-open-btn');
+        if(btn){btn.style.background='rgba(0,255,204,0.22)';btn.style.borderColor='#00ffcc';btn.style.color='#00ffcc';}
+        if(_rafId) cancelAnimationFrame(_rafId);
+        _drawViz();
+        if(_lyricTimer) clearTimeout(_lyricTimer);
+        _pollLyric();
+        _updateDot();
+    };
+    window.closeDesktopEQ=function(){
+        _open=false;
+        const p=document.getElementById('eq-desktop-panel');
+        if(p) p.style.display='none';
+        const btn=document.getElementById('eq-open-btn');
+        if(btn){btn.style.background='rgba(0,255,204,0.08)';btn.style.borderColor='rgba(0,255,204,0.35)';btn.style.color='#00ffcc';}
+        if(_rafId){cancelAnimationFrame(_rafId);_rafId=null;}
+        if(_lyricTimer){clearTimeout(_lyricTimer);_lyricTimer=null;}
+        // AudioContext + 체인은 유지 (설정값 보존, 오디오 계속 흐름)
+    };
+
+    // ── 상태 도트 ─────────────────────────────────────────────────────
+    function _updateDot(){
+        const anyOn=_init&&(
+            _filters.some(f=>f&&Math.abs(f.gain.value)>0.1)||
+            (_boost&&Math.abs(_boost.gain.value)>0.1)||
+            (_presence&&Math.abs(_presence.gain.value)>0.1)||
+            _stereoAmt>0.05||_reverbAmt>0.05||_compOn
+        );
+        ['eq-d-status-dot','eq-active-dot'].forEach(id=>{
+            const d=document.getElementById(id); if(!d) return;
+            d.style.background=anyOn?'#00ffcc':'#333';
+            d.style.boxShadow=anyOn?'0 0 5px #00ffcc':'none';
+        });
+    }
+
+    // ── 드래그로 패널 이동 ────────────────────────────────────────────
+    (function(){
+        const handle=()=>document.getElementById('eq-drag-handle');
+        const panel=()=>document.getElementById('eq-desktop-panel');
+        let dragging=false, ox=0, oy=0;
+        document.addEventListener('mousedown',e=>{
+            if(handle()&&handle().contains(e.target)){
+                dragging=true;
+                const r=panel().getBoundingClientRect();
+                ox=e.clientX-r.left; oy=e.clientY-r.top;
+                e.preventDefault();
+            }
+        });
+        document.addEventListener('mousemove',e=>{
+            if(!dragging) return;
+            const p=panel(); if(!p) return;
+            p.style.left=(e.clientX-ox)+'px';
+            p.style.top=(e.clientY-oy)+'px';
+            p.style.bottom='auto'; p.style.right='auto';
+        });
+        document.addEventListener('mouseup',()=>{ dragging=false; });
+    })();
+
+    // AudioContext resume on click
+    document.addEventListener('click',()=>{
+        if(_ctx&&_ctx.state==='suspended') _ctx.resume();
+    },{passive:true});
+
+})();
+</script>
+</body>
+</html>

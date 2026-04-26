@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jukebox 레코더</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/mobile.css') }}">
+    <style>
+        #recorder-page { max-width: 600px; margin: 0 auto; padding: 16px; padding-bottom: 100px; }
+        #recorder-page .rec-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-wrap: wrap; gap: 12px; }
+        #recorder-page .rec-title { font-size: 1.25rem; font-weight: bold; color: #00d2ff; }
+        #recorder-page .rec-back { color: #888; text-decoration: none; font-size: 0.9rem; }
+        #recorder-page .rec-actions { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+        #recorder-page .rec-btn { padding: 12px 20px; border-radius: 8px; border: none; font-size: 1rem; cursor: pointer; font-weight: bold; }
+        #recorder-page .rec-btn-start { background: #c00; color: #fff; }
+        #recorder-page .rec-btn-start.recording { background: #500; }
+        #recorder-page .rec-btn-save { background: #2a5a2a; color: #fff; }
+        #recorder-page .rec-btn-save:disabled { background: #333; color: #666; cursor: not-allowed; }
+        #recorder-page .rec-status { color: #888; font-size: 0.9rem; margin-bottom: 12px; }
+        #recorder-page .track-list { border: 1px solid #333; border-radius: 8px; background: #1a1a1a; display: flex; flex-direction: column; max-height: 320px; min-height: 120px; }
+        #recorder-page .track-list-scroll { overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; }
+        #recorder-page .track-item { display: flex; align-items: center; padding: 10px 12px; border-bottom: 1px solid #2a2a2a; gap: 6px; }
+        #recorder-page .track-item:last-child { border-bottom: none; }
+        #recorder-page .track-item .track-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+        #recorder-page .track-item .track-btn { width: 32px; height: 32px; border-radius: 6px; border: none; cursor: pointer; font-size: 0.85rem; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        #recorder-page .track-item .play-btn { background: #2a5a2a; color: #fff; }
+        #recorder-page .track-item .play-btn.playing { background: #c00; }
+        #recorder-page .track-item .stop-btn { background: #444; color: #fff; }
+        #recorder-page .track-item .save-btn { background: #2a4a2a; color: #8f8; }
+        #recorder-page .track-item .del-btn { background: #442222; color: #f88; }
+        #recorder-page .track-item .label { flex: 1; font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+        #recorder-page .track-item .duration { color: #666; font-size: 0.75rem; flex-shrink: 0; width: 38px; text-align: right; }
+        #recorder-page .track-list-empty { padding: 24px 16px; text-align: center; color: #666; font-size: 0.9rem; }
+        #recorder-page .rec-hint { margin-top: 16px; padding: 12px; background: rgba(0,210,255,0.08); border-radius: 8px; font-size: 0.85rem; color: #8ab; line-height: 1.5; }
+    </style>
+</head>
+<body>
+<div id="recorder-page">
+    <div class="rec-header">
+        <span class="rec-title">🎙 Jukebox 레코더</span>
+        <a href="/" class="rec-back" target="_blank">← 목록으로</a>
+    </div>
+    <div class="rec-status" id="rec-status">대기 중 — 녹음할 준비가 되면 아래에서 시작하세요.</div>
+    <div class="rec-actions">
+        <button type="button" id="rec-btn-start" class="rec-btn rec-btn-start">⏺ 녹음 시작</button>
+        <button type="button" id="rec-btn-save" class="rec-btn rec-btn-save" disabled>💾 전체 저장</button>
+        <button type="button" id="rec-btn-control" class="rec-btn" style="background:#333; color:#00d2ff;" title="다른 창으로 이동해도 이 조작창으로 시작/중지 가능">🎛 조작창 띄우기</button>
+    </div>
+    <div class="track-list" id="track-list">
+        <div class="track-list-scroll">
+            <div class="track-list-empty" id="track-list-empty">녹음된 곡이 없습니다. 유튜브·앱 등에서 재생한 뒤 «녹음 시작»을 누르면 소리 나올 때 자동으로 녹음되고, 침묵이 이어지면 곡별로 나뉩니다.</div>
+            <div id="track-items"></div>
+        </div>
+    </div>
+    <div class="rec-hint">
+        <b>조작창:</b> «조작창 띄우기»로 작은 창을 띄워 두면, 유튜브 등 다른 창으로 이동해도 그 작은 창만 보이게 해 두고 녹음 시작/중지를 조작할 수 있습니다.<br>
+        <b>사용법:</b> «녹음 시작» → <b>시스템 오디오 공유</b> 선택 → 곡 재생. 침묵 3초면 자동으로 다음 곡 구분. ▶ 미리듣기, 🗑 제거, «전체 저장»으로 트랙별 저장.
+    </div>
+</div>
+<script src="{{ url_for('static', filename='js/recorder_standalone.js') }}"></script>
+</body>
+</html>

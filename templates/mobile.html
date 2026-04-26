@@ -1,0 +1,1868 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Jukebox V52.1 - SMART REFRESH</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/mobile.css') }}">
+    <!-- 화면 유지: 차량 등에서 파워세이빙으로 꺼지는 것 방지 (Screen Wake Lock API) -->
+    <script>
+    (function(){
+        var wakeLock = null;
+        function requestWakeLock() {
+            if (!navigator.wakeLock || document.visibilityState !== 'visible') return;
+            navigator.wakeLock.request('screen').then(function(wl) {
+                wakeLock = wl;
+                wl.addEventListener('release', function() { wakeLock = null; });
+            }).catch(function() {});
+        }
+        function releaseWakeLock() {
+            if (wakeLock) { wakeLock.release(); wakeLock = null; }
+        }
+        document.addEventListener('visibilitychange', function() {
+            if (document.visibilityState === 'visible') requestWakeLock();
+            else releaseWakeLock();
+        });
+        if (document.visibilityState === 'visible') requestWakeLock();
+    })();
+    </script>
+    <script>
+      // [공유 기능] 현재 브라우즈 컨텍스트를 JS에 노출 (공유 메뉴가 사용)
+      window.CURRENT_BROWSE_PATH = {{ browse_path_encoded|tojson }};
+      window.CURRENT_BROWSE_MODE = {{ browse_mode|tojson }};
+    </script>
+</head>
+<body>
+<div id="toast-container"></div>
+<div class="header">
+    <span class="page-title">{% if is_playlist %}📜 Playlist: {% else %}📂 Folder: {% endif %}{{ current_folder_name }}</span>
+    {% if parent_path %}<a href="/browse?path={{ parent_path }}" class="tiny-btn header-btn" style="margin-left:8px; padding:4px 8px; font-size:0.75rem; text-decoration:none; color:inherit;" title="상위 폴더로 이동">📁 상위폴더로</a>{% endif %}
+    <button type="button" id="btn-readme" class="tiny-btn" onclick="openReadme()" style="margin-left:8px; padding:4px 8px; font-size:0.75rem; background:#444;" title="About this tool / Help">❓</button>
+    {% if is_playlist or loading_songs or songs %}
+    <button type="button" id="btn-refresh-meta" class="tiny-btn" style="margin-left:8px; padding:4px 8px; font-size:0.75rem;" title="메타를 다시 가져와 DB를 갱신합니다">🔄 메타 다시 가져오기</button>
+    {% endif %}
+    <span class="header-spacer"></span>
+    <a href="/recorder" class="header-recorder-link" title="레코더를 별도 창으로 엽니다" target="jukebox_recorder" onclick="var w=window.open(this.href, this.target, 'width=440,height=680,scrollbars=yes,resizable=yes'); if(w) w.focus(); return false;">🎙 레코더</a>
+</div>
+<div class="content-area" id="content-area">
+    {% for f in folders %}<div class="list-item" onclick="location.href='/browse?path={{ f.encoded_path }}'"><span class="icon">📁</span><span class="title">{{ f.name }}</span></div>{% endfor %}
+    {% for p in playlists %}<div class="list-item" onclick="location.href='/browse?path={{ p.encoded_path }}&mode=playlist'"><span class="icon">📜</span><span class="title">{{ p.name }}</span></div>{% endfor %}
+    <div id="songs-list-container">
+    {% if loading_songs %}
+    <div id="songs-loading-placeholder" class="list-item" style="justify-content: center; padding: 24px; color: #aaa;" data-browse-path="{{ browse_path_encoded }}" data-browse-mode="{{ browse_mode }}"><span class="icon">⏳</span><span class="title">곡 목록 로딩 중... (DB/파일태그 확인)</span></div>
+    <script>
+    (function(){
+        var container = document.getElementById('songs-list-container');
+        var ph = document.getElementById('songs-loading-placeholder');
+        if (!container || !ph || !ph.getAttribute('data-browse-path')) return;
+        var path = ph.getAttribute('data-browse-path');
+        var mode = ph.getAttribute('data-browse-mode') || 'folder';
+        var maxAttempts = 4;
+        var retryDelayMs = 4000;
+        var chunkSize = 50;
+
+        function updatePlaceholderText(text) {
+            var t = ph && ph.querySelector('.title');
+            if (t) t.textContent = text;
+        }
+
+        function appendSongsTo(songs, startIndex, parent) {
+            if (!parent) return;
+            songs.forEach(function(s, i){
+                var idx = startIndex + i;
+                var div = document.createElement('div');
+                div.className = 'list-item song-item';
+                div.id = 'song-' + idx;
+                div.setAttribute('data-index', String(idx));
+                div.setAttribute('data-path', s.url_path || '');
+                div.setAttribute('data-name', s.name || '');
+                var icon = document.createElement('span'); icon.className = 'icon'; icon.textContent = '\uD83C\uDFB5';
+                var title = document.createElement('span'); title.className = 'title'; title.textContent = s.name || '';
+                div.appendChild(icon); div.appendChild(title);
+                parent.appendChild(div);
+            });
+        }
+
+        function fetchChunk(offset, limit, attempt) {
+            attempt = attempt || 1;
+            var url = '/api/browse_songs?path=' + encodeURIComponent(path) + '&mode=' + encodeURIComponent(mode) + '&offset=' + offset + '&limit=' + limit + '&_t=' + Date.now();
+            return fetch(url, { cache: 'no-store' })
+                .then(function(r){
+                    if (!r.ok) throw new Error('status ' + r.status);
+                    var ct = (r.headers.get('Content-Type') || '').toLowerCase();
+                    if (ct.indexOf('application/json') === -1) throw new Error('not json');
+                    return r.json();
+                })
+                .then(function(data){ return { data: data, offset: offset }; })
+                .catch(function(err){
+                    if (attempt < maxAttempts) return new Promise(function(resolve){
+                        setTimeout(function(){ resolve(fetchChunk(offset, limit, attempt + 1)); }, retryDelayMs);
+                    });
+                    throw err;
+                });
+        }
+
+        function loadNextChunks(total, doneOffset, listEl) {
+            if (doneOffset >= total) {
+                if (ph.parentNode) ph.style.display = 'none';
+                window.dispatchEvent(new CustomEvent('songsLoaded'));
+                if (window.startMetaUpdateStream) window.startMetaUpdateStream();
+                return;
+            }
+            updatePlaceholderText('곡 목록 로딩 중... (' + Math.min(doneOffset + chunkSize, total) + '/' + total + ')');
+            fetchChunk(doneOffset, chunkSize).then(function(result){
+                var d = result.data;
+                if (!listEl || !listEl.parentNode) return;
+                if (d.songs && d.songs.length) appendSongsTo(d.songs, result.offset, listEl);
+                loadNextChunks(total, result.offset + d.songs.length, listEl);
+            }).catch(function(){
+                if (ph.parentNode) updatePlaceholderText('나머지 목록 로딩 실패. 위까지 표시됨.');
+            });
+        }
+
+        function doFirstFetch(attempt) {
+            var url = '/api/browse_songs?path=' + encodeURIComponent(path) + '&mode=' + encodeURIComponent(mode) + '&offset=0&limit=' + chunkSize + '&_t=' + Date.now();
+            if (attempt > 1) updatePlaceholderText('곡 목록 로딩 중... (' + attempt + '/' + maxAttempts + '번째 시도)');
+            return fetch(url, { cache: 'no-store' })
+                .then(function(r){
+                    if (!r.ok) throw new Error('status ' + r.status);
+                    var ct = (r.headers.get('Content-Type') || '').toLowerCase();
+                    if (ct.indexOf('application/json') === -1) throw new Error('not json');
+                    return r.json();
+                });
+        }
+
+        function tryLoad(attempt) {
+            attempt = attempt || 1;
+            doFirstFetch(attempt).then(function(data){
+                if (!container.parentNode) return;
+                if (!data.songs || !data.songs.length) {
+                    container.innerHTML = '<div class="list-item" style="justify-content:center;padding:24px;color:#888;"><span class="icon">ℹ️</span><span class="title">곡 없음</span></div>';
+                    return;
+                }
+                var total = data.total || data.songs.length;
+                var listEl = document.createElement('div');
+                listEl.id = 'songs-list-inner';
+                if (data.chunked && total > chunkSize) {
+                    container.innerHTML = '';
+                    container.appendChild(ph);
+                    container.appendChild(listEl);
+                    ph.style.display = '';
+                    appendSongsTo(data.songs, 0, listEl);
+                    loadNextChunks(total, data.songs.length, listEl);
+                } else {
+                    container.innerHTML = '';
+                    container.appendChild(listEl);
+                    appendSongsTo(data.songs, 0, listEl);
+                    window.dispatchEvent(new CustomEvent('songsLoaded'));
+                    if (window.startMetaUpdateStream) window.startMetaUpdateStream();
+                }
+            }).catch(function(err){
+                if (!container.parentNode) return;
+                if (attempt < maxAttempts) {
+                    setTimeout(function(){ tryLoad(attempt + 1); }, retryDelayMs);
+                } else {
+                    container.innerHTML = '<div class="list-item" style="justify-content:center;padding:24px;color:#c44;"><span class="icon">⚠️</span><span class="title">목록을 불러올 수 없습니다. (시간 초과 또는 서버 오류) 새로고침해 주세요.</span></div>';
+                }
+            });
+        }
+        tryLoad(1);
+    })();
+    </script>
+    {% else %}
+    {% for song in songs %}<div class="list-item song-item" id="song-{{ loop.index0 }}" data-index="{{ loop.index0 }}" data-path="{{ song.url_path }}" data-name="{{ song.name|e }}"><span class="icon">🎵</span><span class="title">{{ song.name }}</span></div>{% endfor %}
+    {% endif %}
+    </div>
+    {% if not loading_songs and not folders and not playlists and not songs %}
+        <div class="list-item" style="justify-content: center; padding: 40px; color: #888;">
+            <span class="icon">ℹ️</span>
+            <span class="title">표시할 항목이 없습니다. (플레이리스트인 경우 파일 경로를 확인해 주세요)</span>
+        </div>
+    {% endif %}
+    <div style="height: 150px;"></div>
+</div>
+<script>
+(function(){
+    var metaStreamEvt = null;
+    function startMetaUpdateStream() {
+        if (metaStreamEvt) { metaStreamEvt.close(); metaStreamEvt = null; }
+        var container = document.getElementById('songs-list-container');
+        if (!container || !container.querySelector('.song-item')) return;
+        var url = (window.location.origin || '') + '/api/meta_refresh_stream';
+        try {
+            metaStreamEvt = new EventSource(url);
+            metaStreamEvt.onmessage = function(e) {
+                try {
+                    var d = JSON.parse(e.data);
+                    if (d.heartbeat) return;
+                    if (d.url_path && d.name) {
+                        // [FIX] mobile.js의 updatePlaylistItemName 사용:
+                        //   DOM(.title span + data-name) + songList 배열 + 하단 track-title 한 번에 갱신
+                        if (window.updatePlaylistItemName) {
+                            window.updatePlaylistItemName(d.url_path, d.name);
+                        } else {
+                            // fallback: mobile.js 로드 전이면 DOM만 직접 갱신
+                            var items = container.querySelectorAll('.song-item');
+                            for (var i = 0; i < items.length; i++) {
+                                var dp = items[i].getAttribute('data-path') || '';
+                                if (dp === d.url_path || decodeURIComponent(dp) === decodeURIComponent(d.url_path)) {
+                                    var t = items[i].querySelector('.title');
+                                    if (t) t.textContent = d.name;
+                                    items[i].setAttribute('data-name', d.name);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } catch (err) {}
+            };
+            metaStreamEvt.onerror = function() { if (metaStreamEvt) { metaStreamEvt.close(); metaStreamEvt = null; } };
+        } catch (err) {}
+    }
+    window.startMetaUpdateStream = startMetaUpdateStream;
+    function refreshPlaylistMeta() {
+        var params = new URLSearchParams(window.location.search);
+        var path = params.get('path');
+        var mode = params.get('mode') || 'folder';
+        if (!path) return;
+        var container = document.getElementById('songs-list-container');
+        var btn = document.getElementById('btn-refresh-meta');
+        if (!container) return;
+        if (btn) { btn.disabled = true; btn.title = '메타 가져오는 중...'; }
+        if (typeof window.pausePlaybackForMetaRefresh === 'function') window.pausePlaybackForMetaRefresh();
+        var progressEl = document.createElement('div');
+        progressEl.id = 'songs-refresh-loading';
+        progressEl.className = 'list-item';
+        progressEl.style.cssText = 'justify-content:center;padding:28px 24px;color:#c8a;flex-wrap:wrap;text-align:center;border:1px solid #5a5;';
+        progressEl.innerHTML = '<span class="icon" style="width:100%;font-size:1.2em;">🔄</span><span class="title" style="width:100%;font-weight:bold;">메타 업데이트 중</span><span id="meta-refresh-progress" style="width:100%;font-size:0.95em;color:#8a8;margin-top:8px;">전체 곡 수 확인 중...</span>';
+        container.innerHTML = '';
+        container.appendChild(progressEl);
+        fetch('/api/browse_songs?path=' + encodeURIComponent(path) + '&mode=' + encodeURIComponent(mode) + '&force_refresh=1&_t=' + Date.now(), { cache: 'no-store' })
+            .then(function(r){ if (!r.ok) throw new Error('서버 오류 ' + r.status); return r.json(); })
+            .then(function(data){
+                if (!container.parentNode) { if (btn) btn.disabled = false; return; }
+                var total = (data.total != null) ? data.total : (data.songs && data.songs.length) ? data.songs.length : 0;
+                var prog = document.getElementById('meta-refresh-progress');
+                if (prog) prog.textContent = '전체 ' + total + '곡 중 0개 업데이트 중...';
+                if (total === 0) {
+                    container.innerHTML = '<div class="list-item" style="justify-content:center;padding:24px;color:#888;"><span class="icon">ℹ️</span><span class="title">곡 없음</span></div>';
+                    if (btn) { btn.disabled = false; btn.title = '메타를 다시 가져와 DB를 갱신합니다'; }
+                    return;
+                }
+                var pollInterval = setInterval(function(){
+                    fetch('/api/meta_refresh_status?path=' + encodeURIComponent(path) + '&_t=' + Date.now(), { cache: 'no-store' })
+                        .then(function(r){ return r.json(); })
+                        .then(function(st){
+                            var pEl = document.getElementById('meta-refresh-progress');
+                            if (pEl) pEl.textContent = '전체 ' + (st.total || total) + '곡 중 ' + (st.done || 0) + '개 업데이트 중...';
+                            if (!st.running && (st.total > 0 || total > 0)) {
+                                clearInterval(pollInterval);
+                                if (!container.parentNode) { if (btn) btn.disabled = false; return; }
+                                fetch('/api/browse_songs?path=' + encodeURIComponent(path) + '&mode=' + encodeURIComponent(mode) + '&_t=' + Date.now(), { cache: 'no-store' })
+                                    .then(function(r){ return r.ok ? r.json() : Promise.reject(); })
+                                    .then(function(data){
+                                        if (!container.parentNode) { if (btn) btn.disabled = false; return; }
+                                        if (!data.songs || !data.songs.length) { container.innerHTML = '<div class="list-item" style="justify-content:center;padding:24px;color:#888;"><span class="icon">ℹ️</span><span class="title">곡 없음</span></div>'; }
+                                        else {
+                                            container.innerHTML = '';
+                                            data.songs.forEach(function(s, i){
+                                                var div = document.createElement('div');
+                                                div.className = 'list-item song-item';
+                                                div.id = 'song-' + i;
+                                                div.setAttribute('data-index', String(i));
+                                                div.setAttribute('data-path', s.url_path || '');
+                                                div.setAttribute('data-name', s.name || '');
+                                                var icon = document.createElement('span'); icon.className = 'icon'; icon.textContent = '\uD83C\uDFB5';
+                                                var title = document.createElement('span'); title.className = 'title'; title.textContent = s.name || '';
+                                                div.appendChild(icon); div.appendChild(title);
+                                                container.appendChild(div);
+                                            });
+                                            window.dispatchEvent(new CustomEvent('songsLoaded'));
+                                            startMetaUpdateStream();
+                                        }
+                                        if (btn) { btn.disabled = false; btn.title = '메타를 다시 가져와 DB를 갱신합니다'; }
+                                        var tc = document.getElementById('toast-container');
+                                        if (tc) {
+                                            var t2 = document.createElement('div');
+                                            t2.className = 'toast-msg';
+                                            t2.style.background = '#2a5a2a';
+                                            t2.innerHTML = '✅ 메타 갱신 완료. 플레이리스트를 확인한 뒤 재생하거나 다른 폴더로 이동하세요.';
+                                            tc.appendChild(t2);
+                                            setTimeout(function(){ if (t2.parentNode) t2.remove(); }, 6000);
+                                        }
+                                    })
+                                    .catch(function(){ if (btn) btn.disabled = false; });
+                            }
+                        })
+                        .catch(function(){});
+                }, 1500);
+            })
+            .catch(function(err){
+                if (btn) { btn.disabled = false; btn.title = '메타를 다시 가져와 DB를 갱신합니다'; }
+                if (container.parentNode) container.innerHTML = '<div class="list-item" style="justify-content:center;padding:24px;color:#c44;"><span class="icon">⚠️</span><span class="title">메타 가져오기 실패. 다시 시도해 주세요.</span></div>';
+            });
+    }
+    function refreshListOnly() {
+        var params = new URLSearchParams(window.location.search);
+        var path = params.get('path');
+        var mode = params.get('mode') || 'folder';
+        if (!path) return;
+        var container = document.getElementById('songs-list-container');
+        if (!container) return;
+        fetch('/api/browse_songs?path=' + encodeURIComponent(path) + '&mode=' + encodeURIComponent(mode) + '&_t=' + Date.now(), { cache: 'no-store' })
+            .then(function(r){ if (!r.ok) throw new Error('서버 오류 ' + r.status); return r.json(); })
+            .then(function(data){
+                if (!container.parentNode) return;
+                if (!data.songs || !data.songs.length) { container.innerHTML = '<div class="list-item" style="justify-content:center;padding:24px;color:#888;"><span class="icon">ℹ️</span><span class="title">곡 없음</span></div>'; return; }
+                container.innerHTML = '';
+                data.songs.forEach(function(s, i){
+                    var div = document.createElement('div');
+                    div.className = 'list-item song-item';
+                    div.id = 'song-' + i;
+                    div.setAttribute('data-index', String(i));
+                    div.setAttribute('data-path', s.url_path || '');
+                    div.setAttribute('data-name', s.name || '');
+                    var icon = document.createElement('span'); icon.className = 'icon'; icon.textContent = '\uD83C\uDFB5';
+                    var title = document.createElement('span'); title.className = 'title'; title.textContent = s.name || '';
+                    div.appendChild(icon); div.appendChild(title);
+                    container.appendChild(div);
+                });
+                window.dispatchEvent(new CustomEvent('songsLoaded'));
+                startMetaUpdateStream();
+            })
+            .catch(function(){});
+    }
+    window.refreshListOnly = refreshListOnly;
+    document.addEventListener('DOMContentLoaded', function(){
+        var btnMeta = document.getElementById('btn-refresh-meta');
+        if (btnMeta) btnMeta.addEventListener('click', refreshPlaylistMeta);
+        if (document.querySelector('#songs-list-container .song-item')) { startMetaUpdateStream(); }
+    });
+})();
+</script>
+<div class="player-container" id="player-container">
+    <div class="lang-bar">
+        <button class="lang-btn active" onclick="changeLang('')">Original</button>
+        <button class="lang-btn" onclick="changeLang('ko')">한국어</button>
+        <button class="lang-btn" onclick="changeLang('en')">English</button>
+        <button class="lang-btn" onclick="changeLang('ja')">日本語</button>
+        <button class="lang-btn" onclick="changeLang('zh')">中国语</button>
+        <button class="lang-btn" onclick="changeLang('fr')">Français</button>
+        <button class="lang-btn" onclick="changeLang('de')">Deutsch</button>
+        <button class="lang-btn" onclick="changeLang('it')">Italiano</button>
+        <button class="lang-btn" onclick="changeLang('es')">Español</button>
+        <button class="lang-btn" onclick="changeLang('pt')">Português</button>
+        <div style="width:1px; background:#444; margin:0 5px;"></div>
+        <button class="lang-btn" style="background:#444; color:#ffa500;" onclick="toggleAiPanel()" title="AI 지시사항 입력">💬 지시</button>
+    </div>
+    <div class="lyrics-box">
+        <div id="youtube-layer"></div>
+        
+        <!-- [V80.0] AI 번역 지시 패널 -->
+        <div id="ai-command-panel" style="padding: 10px; border-bottom: 1px solid #333; background: #222; display: none;">
+            <div style="display: flex; gap: 8px;">
+                <input type="text" id="ai-instruction" placeholder="AI 번역/분석 지시사항 (예: 원문은 스페인어입니다. 영어로 번역해 주세요.)" 
+                    style="flex: 1; background: #333; color: #fff; border: 1px solid #555; padding: 6px; font-size: 0.9rem;">
+                <button class="tiny-btn" style="background: #0078d7;" onclick="requestCustomTranslation()">요청</button>
+            </div>
+        </div>
+
+        <!-- [V68.0] 싱크 조절 패널 -->
+        <div id="sync-control-layer">
+            <span style="font-size:0.8rem; color:#aaa;">싱크 조절:</span>
+            <button class="sync-btn" onclick="adjustClientSync(-5.0)">⏪ -5s</button>
+            <button class="sync-btn" onclick="adjustClientSync(-1.0)">-1s</button>
+            <span id="sync-val" class="sync-display">0.0s</span>
+            <button class="sync-btn" onclick="adjustClientSync(1.0)">+1s</button>
+            <button class="sync-btn" onclick="adjustClientSync(5.0)">⏩ +5s</button>
+            <div style="width:1px; height:20px; background:#555; margin:0 5px;"></div>
+            <button class="sync-btn" style="background:#cc0000; border-color:#cc0000;" onclick="saveSyncOffset()">💾 저장</button>
+            <button class="sync-btn" onclick="toggleSyncPanel()">❌</button>
+        </div>
+
+    <!-- ═══════════════════════════════════════════════════
+         [EQ PANEL] 이퀄라이저 패널 (가사창 통합형)
+         ═══════════════════════════════════════════════════ -->
+    <div id="eq-panel" style="display:none; position:absolute; top:0; left:0; right:0; bottom:0; background:#0d0d0d; z-index:50; flex-direction:column; overflow:hidden;">
+
+        <!-- Header (compact) -->
+        <div style="display:flex; align-items:center; justify-content:space-between; padding:4px 10px; background:#1a1a1a; border-bottom:1px solid #2a2a2a; flex-shrink:0; min-height:28px;">
+            <span style="color:#00ffcc; font-size:0.78rem; font-weight:bold; letter-spacing:1px;">🎛️ AUDIO ENGINE</span>
+            <div style="display:flex; gap:8px; align-items:center;">
+                <button onclick="applyPreset('flat')" title="모든 설정 초기화"
+                    style="background:rgba(255,80,80,0.12); border:1px solid rgba(255,80,80,0.35); color:#ff6666;
+                           padding:2px 10px; border-radius:10px; font-size:0.65rem; cursor:pointer; white-space:nowrap;">↺ 리셋</button>
+                <span id="eq-status-dot" style="width:7px; height:7px; border-radius:50%; background:#444; display:inline-block;"></span>
+                <span style="font-size:0.62rem; color:#333;">🎛️ 버튼으로 닫기</span>
+            </div>
+        </div>
+
+        <!-- Visualizer Canvas - 240px -->
+        <canvas id="eq-visualizer" style="width:100%; height:240px; background:#000; flex-shrink:0; display:block;"></canvas>
+
+        <!-- EQ Sliders(60%) + FX Controls(40%) -->
+        <div style="display:flex; align-items:stretch; padding:4px 4px 2px; background:#0f0f0f; flex-shrink:0; gap:0;">
+
+            <!-- 왼쪽: 8밴드 EQ + Bass (나머지 공간) -->
+            <div style="flex:1; min-width:0; display:flex; align-items:flex-end; justify-content:space-evenly; padding:0 2px; border-right:1px solid #222; overflow:hidden;">
+                <!-- Band 0: 60Hz -->
+                <div style="display:flex; flex-direction:column; align-items:center;">
+                    <span id="eq-db-0" style="font-size:0.45rem; color:#00ffcc; font-family:monospace;">0dB</span>
+                    <input type="range" id="eq-s0" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                        style="writing-mode:bt-lr; -webkit-appearance:slider-vertical; width:18px; height:110px; accent-color:#00ffcc; cursor:pointer;"
+                        oninput="setEQBand(0,this.value)">
+                    <span style="font-size:0.45rem; color:#555; white-space:nowrap;">60Hz</span>
+                </div>
+                <div style="display:flex; flex-direction:column; align-items:center;">
+                    <span id="eq-db-1" style="font-size:0.45rem; color:#00ffcc; font-family:monospace;">0dB</span>
+                    <input type="range" id="eq-s1" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                        style="writing-mode:bt-lr; -webkit-appearance:slider-vertical; width:18px; height:110px; accent-color:#00ffcc; cursor:pointer;"
+                        oninput="setEQBand(1,this.value)">
+                    <span style="font-size:0.45rem; color:#555; white-space:nowrap;">150Hz</span>
+                </div>
+                <div style="display:flex; flex-direction:column; align-items:center;">
+                    <span id="eq-db-2" style="font-size:0.45rem; color:#00ffcc; font-family:monospace;">0dB</span>
+                    <input type="range" id="eq-s2" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                        style="writing-mode:bt-lr; -webkit-appearance:slider-vertical; width:18px; height:110px; accent-color:#00ffcc; cursor:pointer;"
+                        oninput="setEQBand(2,this.value)">
+                    <span style="font-size:0.45rem; color:#555; white-space:nowrap;">310Hz</span>
+                </div>
+                <div style="display:flex; flex-direction:column; align-items:center;">
+                    <span id="eq-db-3" style="font-size:0.45rem; color:#00e5b0; font-family:monospace;">0dB</span>
+                    <input type="range" id="eq-s3" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                        style="writing-mode:bt-lr; -webkit-appearance:slider-vertical; width:18px; height:110px; accent-color:#00e5b0; cursor:pointer;"
+                        oninput="setEQBand(3,this.value)">
+                    <span style="font-size:0.45rem; color:#00e5b0; white-space:nowrap;">600Hz</span>
+                </div>
+                <div style="display:flex; flex-direction:column; align-items:center;">
+                    <span id="eq-db-4" style="font-size:0.45rem; color:#00e5b0; font-family:monospace;">0dB</span>
+                    <input type="range" id="eq-s4" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                        style="writing-mode:bt-lr; -webkit-appearance:slider-vertical; width:18px; height:110px; accent-color:#00e5b0; cursor:pointer;"
+                        oninput="setEQBand(4,this.value)">
+                    <span style="font-size:0.45rem; color:#00e5b0; white-space:nowrap;">1kHz</span>
+                </div>
+                <div style="display:flex; flex-direction:column; align-items:center;">
+                    <span id="eq-db-5" style="font-size:0.45rem; color:#44ddcc; font-family:monospace;">0dB</span>
+                    <input type="range" id="eq-s5" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                        style="writing-mode:bt-lr; -webkit-appearance:slider-vertical; width:18px; height:110px; accent-color:#44ddcc; cursor:pointer;"
+                        oninput="setEQBand(5,this.value)">
+                    <span style="font-size:0.45rem; color:#44ddcc; white-space:nowrap;">2kHz</span>
+                </div>
+                <div style="display:flex; flex-direction:column; align-items:center;">
+                    <span id="eq-db-6" style="font-size:0.45rem; color:#00ffcc; font-family:monospace;">0dB</span>
+                    <input type="range" id="eq-s6" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                        style="writing-mode:bt-lr; -webkit-appearance:slider-vertical; width:18px; height:110px; accent-color:#00ffcc; cursor:pointer;"
+                        oninput="setEQBand(6,this.value)">
+                    <span style="font-size:0.45rem; color:#555; white-space:nowrap;">3.5k</span>
+                </div>
+                <div style="display:flex; flex-direction:column; align-items:center;">
+                    <span id="eq-db-7" style="font-size:0.45rem; color:#00ffcc; font-family:monospace;">0dB</span>
+                    <input type="range" id="eq-s7" orient="vertical" min="-15" max="15" value="0" step="0.5"
+                        style="writing-mode:bt-lr; -webkit-appearance:slider-vertical; width:18px; height:110px; accent-color:#00ffcc; cursor:pointer;"
+                        oninput="setEQBand(7,this.value)">
+                    <span style="font-size:0.45rem; color:#555; white-space:nowrap;">12kHz</span>
+                </div>
+                <!-- Divider -->
+                <div style="width:1px; height:110px; background:#333; align-self:center; margin:0 2px; flex-shrink:0;"></div>
+                <!-- Bass Boost -->
+                <div style="display:flex; flex-direction:column; align-items:center;">
+                    <span id="eq-db-boost" style="font-size:0.45rem; color:#ff9944; font-family:monospace;">+0</span>
+                    <input type="range" id="eq-boost" orient="vertical" min="0" max="15" value="0" step="0.5"
+                        style="writing-mode:bt-lr; -webkit-appearance:slider-vertical; width:18px; height:110px; accent-color:#ff9944; cursor:pointer;"
+                        oninput="setEQBoost(this.value)">
+                    <span style="font-size:0.45rem; color:#ff9944; white-space:nowrap;">BASS+</span>
+                </div>
+            </div>
+
+            <!-- 오른쪽: FX 4종 — 고정 140px -->
+            <div style="flex:0 0 250px; width:250px; min-width:0; overflow:hidden; display:flex; flex-direction:column; justify-content:space-evenly; padding:4px 6px; gap:4px; box-sizing:border-box;">
+                <!-- WIDE -->
+                <div style="overflow:hidden;">
+                    <div style="display:flex; justify-content:space-between; margin-bottom:1px;">
+                        <span style="font-size:0.58rem; color:#88aaff;">↔ WIDE</span>
+                        <span id="eq-wide-val" style="font-size:0.58rem; color:#88aaff; font-family:monospace;">0x</span>
+                    </div>
+                    <input type="range" id="eq-stereo" min="0" max="1" step="0.05" value="0"
+                        style="width:228px; height:4px; accent-color:#88aaff; cursor:pointer; display:block;"
+                        oninput="setStereoWide(this.value)">
+                </div>
+                <!-- REVERB -->
+                <div style="overflow:hidden;">
+                    <div style="display:flex; justify-content:space-between; margin-bottom:1px;">
+                        <span style="font-size:0.58rem; color:#cc88ff;">🌊 REVERB</span>
+                        <span id="eq-reverb-val" style="font-size:0.58rem; color:#cc88ff; font-family:monospace;">0%</span>
+                    </div>
+                    <input type="range" id="eq-reverb" min="0" max="1" step="0.05" value="0"
+                        style="width:228px; height:4px; accent-color:#cc88ff; cursor:pointer; display:block;"
+                        oninput="setReverb(this.value)">
+                </div>
+                <!-- PRESENCE -->
+                <div style="overflow:hidden;">
+                    <div style="display:flex; justify-content:space-between; margin-bottom:1px;">
+                        <span style="font-size:0.58rem; color:#44ffaa;">✨ PRES</span>
+                        <span id="eq-presence-val" style="font-size:0.58rem; color:#44ffaa; font-family:monospace;">0dB</span>
+                    </div>
+                    <input type="range" id="eq-presence" min="-6" max="6" step="0.5" value="0"
+                        style="width:228px; height:4px; accent-color:#44ffaa; cursor:pointer; display:block;"
+                        oninput="setPresence(this.value)">
+                </div>
+                <!-- COMP -->
+                <div style="display:flex; align-items:center; justify-content:space-between;">
+                    <span style="font-size:0.6rem; color:#ffcc44;">⚡ COMP</span>
+                    <label style="position:relative; width:36px; height:20px; cursor:pointer; display:inline-block;">
+                        <input type="checkbox" id="eq-comp" onchange="setCompressor(this.checked)" style="opacity:0; width:0; height:0; position:absolute;">
+                        <span id="comp-toggle-bg"  style="position:absolute; inset:0; background:#333; border-radius:10px; transition:background 0.2s;"></span>
+                        <span id="comp-toggle-dot" style="position:absolute; left:2px; top:2px; width:16px; height:16px; background:#666; border-radius:50%; transition:left 0.2s, background 0.2s;"></span>
+                    </label>
+                </div>
+            </div>
+        </div>
+
+        <!-- 프리셋 버튼 라인 (EQ 슬라이더 바로 아래) -->
+        <div style="display:flex; background:#141414; flex-shrink:0; border-top:1px solid #222; border-bottom:1px solid #222;">
+            <button class="eq-preset-btn" onclick="applyPreset('flat')"      style="flex:1; background:#1e1e1e; border:none; border-right:1px solid #2a2a2a; color:#bbb; padding:5px 0; font-size:0.72rem; cursor:pointer; transition:all 0.15s; line-height:1.5;">⬜<br>Flat</button>
+            <button class="eq-preset-btn" onclick="applyPreset('pop')"       style="flex:1; background:#1e1e1e; border:none; border-right:1px solid #2a2a2a; color:#bbb; padding:5px 0; font-size:0.72rem; cursor:pointer; transition:all 0.15s; line-height:1.5;">🎤<br>Pop</button>
+            <button class="eq-preset-btn" onclick="applyPreset('rock')"      style="flex:1; background:#1e1e1e; border:none; border-right:1px solid #2a2a2a; color:#bbb; padding:5px 0; font-size:0.72rem; cursor:pointer; transition:all 0.15s; line-height:1.5;">🎸<br>Rock</button>
+            <button class="eq-preset-btn" onclick="applyPreset('jazz')"      style="flex:1; background:#1e1e1e; border:none; border-right:1px solid #2a2a2a; color:#bbb; padding:5px 0; font-size:0.72rem; cursor:pointer; transition:all 0.15s; line-height:1.5;">🎷<br>Jazz</button>
+            <button class="eq-preset-btn" onclick="applyPreset('bass')"      style="flex:1; background:#1e1e1e; border:none; border-right:1px solid #2a2a2a; color:#bbb; padding:5px 0; font-size:0.72rem; cursor:pointer; transition:all 0.15s; line-height:1.5;">🔊<br>Bass+</button>
+            <button class="eq-preset-btn" onclick="applyPreset('vocal')"     style="flex:1; background:#1e1e1e; border:none; border-right:1px solid #2a2a2a; color:#bbb; padding:5px 0; font-size:0.72rem; cursor:pointer; transition:all 0.15s; line-height:1.5;">🎙<br>Vocal</button>
+            <button class="eq-preset-btn" onclick="applyPreset('classical')" style="flex:1; background:#1e1e1e; border:none;                                  color:#bbb; padding:5px 0; font-size:0.72rem; cursor:pointer; transition:all 0.15s; line-height:1.5;">🎻<br>Classic</button>
+        </div>
+
+        <!-- Karaoke Lyrics Line - 고정 높이, 빈 공간 없음 -->
+        <div style="flex-shrink:0; display:flex; flex-direction:column; justify-content:center; align-items:center; padding:6px 12px; background:#0a0a0a; height:54px;">
+            <div id="eq-lyric-prev"    style="font-size:0.65rem; color:#2a2a2a; text-align:center; height:16px; line-height:16px; width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></div>
+            <div id="eq-lyric-current" style="font-size:0.9rem; color:#00ffcc; text-align:center; font-weight:600; text-shadow:0 0 8px rgba(0,255,204,0.4); line-height:1.3; width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></div>
+            <div id="eq-lyric-next"    style="font-size:0.65rem; color:#2a2a2a; text-align:center; height:16px; line-height:16px; width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></div>
+        </div>
+    </div>
+
+    <div id="lyrics-editor-layer">
+        <div style="padding:20px; height:100%; box-sizing:border-box; display:flex; flex-direction:column;">
+            <h3>Edit Info (Metadata & Lyrics)</h3>
+            <!-- [V56.0] 메타데이터 수정 필드 추가 -->
+            <div style="display:flex; gap:10px; margin-bottom:10px; flex-wrap: wrap;">
+                <input type="hidden" id="edit-master-id"> <!-- [V58.11] ID 저장용 히든 필드 -->
+                <input type="text" id="edit-artist" placeholder="Artist (미입력 시 유지)" style="flex:1; min-width:100px; background:#333; color:#fff; border:1px solid #555; padding:5px;">
+                <input type="text" id="edit-title" placeholder="Title (미입력 시 유지)" style="flex:1; min-width:100px; background:#333; color:#fff; border:1px solid #555; padding:5px;">
+                <select id="orig-lang-select" style="background:#333; color:#fff; border:1px solid #555; padding:5px; min-width:100px;">
+                    <option value="">Lang (유지)</option>
+                    <option value="ko">Korean</option>
+                    <option value="en">English</option>
+                    <option value="ja">Japanese</option>
+                    <option value="zh">Chinese</option>
+                    <option value="es">Spanish</option>
+                    <option value="it">Italian</option>
+                    <option value="fr">French</option>
+                    <option value="de">German</option>
+                    <option value="pt">Portuguese</option>
+                </select>
+            </div>
+            <textarea id="textField" class="textField" style="height: calc(100% - 200px); margin-top:10px;"></textarea>
+            <div style="display:flex; gap:8px; margin-top:8px;">
+                <button class="tiny-btn" style="flex:1;" onclick="closeEditor()">취소</button>
+                <button class="tiny-btn" style="flex:1; background:#cc0000;" onclick="deleteLyrics()">삭제</button>
+                <button class="tiny-btn" style="flex:1; background:#0078d7;" onclick="saveEditedLyrics()">저장</button>
+            </div>
+        </div>
+    </div>
+    <div id="layer">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px; gap:10px;">
+                <input type="text" id="guideText" style="flex:1; background:#222; color:#fff; border:1px solid #444; padding:10px;" placeholder="AI에게 질문...">
+                <button class="tiny-btn" onclick="sendUserGuide()">전송</button>
+                <button class="tiny-btn" style="background:#444;" onclick="toggleEditor()" title="정보 수정">✏️</button>
+                <button class="tiny-btn" style="background:#444;" onclick="refreshAsset(true)" title="새로고침">🔄</button>
+            </div>
+            <div id="result_text" class="result_text">Ready</div>
+            <button class="tiny-btn" style="width:100%; margin-top:10px;" onclick="closeLayer()">닫기</button>
+        </div>
+        <div id="lyrics-scroll-area"><div id="lyrics-content"><div class="lyric-line status-msg">Ready</div></div></div>
+        
+        <!-- [V60.0] 아이콘들을 그룹으로 묶고 드래그 기능을 위해 ID 부여 -->
+        <div class="fab-group" id="fab-group" style="position:fixed; bottom:115px; right:8px; z-index:9000; display:flex; flex-direction:row; gap:4px; overflow:visible; flex-wrap:nowrap;">
+            <div class="floating-btn floating-artist-btn" onclick="toggleArtistView()" title="아티스트 정보">👤</div>
+            <div class="floating-btn floating-album-btn" onclick="toggleAlbumView()" title="앨범 정보">💿</div>
+            <div class="floating-btn floating-insight-btn" onclick="toggleInsightView()" title="곡 해설">📝</div>
+            <div class="floating-btn floating-youtube-btn" onclick="openYoutube()" title="YouTube 영상">🎬</div>
+            <div class="floating-btn floating-sync-btn" onclick="toggleSyncPanel()" title="싱크 조절">⏱️</div>
+            <div class="floating-btn floating-edit-btn" onclick="toggleEditor()" title="가사 수정">✍️</div>
+        </div>
+    </div>
+    <div class="audio-controls">
+        <div class="track-info">
+            <span class="track-name" id="track-title">선택된 곡 없음</span>
+            <div style="display:flex; gap:6px;">
+                <button class="tiny-btn" id="repeat-one-btn" onclick="toggleRepeat(1)" title="한곡 반복">🔂</button>
+                <button class="tiny-btn" id="repeat-all-btn" onclick="toggleRepeat(2)" title="전곡 반복">🔁</button>
+                <button class="tiny-btn" onclick="playPrev()">⏮</button>
+                <button class="tiny-btn" onclick="playNext()">⏭</button>
+                <button class="tiny-btn" onclick="toggleViewMode()" id="view-toggle-btn">👁️</button>
+                <button class="tiny-btn" id="btn-ai-listening" style="background:#005a9e;" onclick="triggerAiListening()" title="AI가 음원 듣고 싱크 가사 생성">🎧</button>
+                <button class="tiny-btn" id="btn-share-song" style="background:#2a9d8f;" onclick="openShareMenu()" title="이 곡/플레이리스트 공유">🔗</button>
+            </div>
+        </div>
+        <audio id="audio-player" controls autoplay crossorigin="anonymous"></audio>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:5px; padding:0 5px; font-size:12px; color:#ccc;">
+            <!-- [V98.0] Left Group: LP Mode (Moved to Left) -->
+            <div style="display:flex; align-items:center; gap:5px; margin-right: 10px;">
+                <input type="checkbox" id="vinyl-mode" onchange="toggleVinyl(this.checked)">
+                <span onclick="document.getElementById('vinyl-mode').click()" style="cursor:pointer;">LP</span>
+            </div>
+
+            <!-- Center-Left Group: Tempo & Pitch -->
+            <div style="display:flex; align-items:center; gap:15px; flex: 1;">
+                <div style="display:flex; align-items:center; gap:5px;">
+                    <span>⚡</span>
+                    <input type="range" id="tempo-slider" min="0.5" max="1.5" step="0.01" value="1.0" oninput="setTempo(this.value)" style="width:80px;">
+                    <span id="tempo-display" style="width:32px; text-align:right; font-family:monospace;">1.0x</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:5px;">
+                    <span>♯♭</span>
+                    <button onclick="changePitch(-1)" style="cursor:pointer; background:#444; color:white; border:none; border-radius:3px; padding:2px 8px; width:24px;">-</button>
+                    <span id="server-pitch-display" style="min-width:20px; text-align:center; font-weight:bold; color:#00d2ff;">0</span>
+                    <button onclick="changePitch(1)" style="cursor:pointer; background:#444; color:white; border:none; border-radius:3px; padding:2px 8px; width:24px;">+</button>
+                </div>
+            </div>
+
+            <!-- Right Group: EQ + Record Button -->
+            <div style="display:flex; align-items:center; gap:6px;">
+                <button id="eq-fab-btn" onclick="toggleEQPanel()" title="이퀄라이저"
+                    style="background:rgba(0,255,204,0.1); border:1px solid rgba(0,255,204,0.35); color:#00ffcc;
+                           width:36px; height:36px; border-radius:50%; display:flex; align-items:center;
+                           justify-content:center; font-size:1rem; cursor:pointer; transition:all 0.2s;">🎛️</button>
+                <button id="record-btn" title="녹음하기" style="background: rgba(204, 0, 0, 0.95); width: 42px; height: 42px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.8); color: white; display: flex; align-items: center; justify-content: center; font-size: 1.2rem; margin-left: auto;">🎤</button>
+                <input type="file" id="local-file-input" style="display:none;" accept="audio/*">
+            </div>
+        </div>
+    </div>
+</div>
+    <div id="mic-permission-help-modal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.9); z-index:10000; justify-content:center; align-items:center;">
+        <div class="modal-content" style="background:#222; padding:25px; border-radius:10px; width:90%; max-width:400px; text-align:left; color:#fff; border: 1px solid #444;">
+            <h3 style="color:#ff4444; margin-top:0;">⚠️ 마이크 권한 오류</h3>
+            <p style="font-size:0.9rem; color:#ccc; line-height:1.5;">
+                현재 <b>보안되지 않은 연결(HTTP)</b>로 접속 중이어 브라우저가 마이크를 차단했습니다.<br><br>
+                녹음 기능을 사용하려면 브라우저 설정을 변경해야 합니다.
+            </p>
+            
+            <div style="background:#333; padding:15px; border-radius:5px; margin:15px 0;">
+                <div style="margin-bottom:10px;">
+                    <span style="color:#00d2ff; font-weight:bold;">1단계:</span> 주소창에 아래 주소 입력
+                    <div style="display:flex; gap:5px; margin-top:5px;">
+                        <input type="text" value="chrome://flags/#unsafely-treat-insecure-origin-as-secure" id="chrome-flag-url" readonly style="flex:1; background:#111; border:1px solid #555; color:#fff; padding:5px; font-size:0.8rem;">
+                        <button class="tiny-btn" onclick="copyToClipboard('chrome-flag-url')">복사</button>
+                    </div>
+                </div>
+                
+                <div style="margin-bottom:10px;">
+                    <span style="color:#00d2ff; font-weight:bold;">2단계:</span> 'Insecure origins...' 항목을 <b>Enabled</b>로 변경
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <span style="color:#00d2ff; font-weight:bold;">3단계:</span> 입력칸에 아래 주소 추가
+                    <div style="display:flex; gap:5px; margin-top:5px;">
+                        <input type="text" id="current-origin-url" readonly style="flex:1; background:#111; border:1px solid #555; color:#fff; padding:5px; font-size:0.8rem;">
+                        <button class="tiny-btn" onclick="copyToClipboard('current-origin-url')">복사</button>
+                    </div>
+                </div>
+                
+                <div>
+                    <span style="color:#00d2ff; font-weight:bold;">4단계:</span> 브라우저 <b>Relaunch</b> (재실행)
+                </div>
+            </div>
+
+            <div style="text-align:center;">
+                <button class="tiny-btn" onclick="document.getElementById('mic-permission-help-modal').style.display='none'" style="padding:10px 20px; background:#555;">닫기</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- [Recording Modals] -->
+    <!-- [V98.6] Full Screen Recording Studio Modal -->
+    <div id="record-options-modal" style="display:none;">
+        <!-- Header -->
+        <div class="rec-header" style="justify-content: flex-start;">
+            <button id="close-record-modal" class="rec-close-btn" style="color:#fff; font-size:1rem; display:flex; align-items:center; gap:5px; padding: 10px 0;">
+                ◀ 나가기
+            </button>
+            <span class="rec-title" style="flex:1; text-align:center; padding-right:60px;">🎙️ 스튜디오</span>
+        </div>
+
+        <!-- Lyrics Mount Point -->
+        <div id="record-lyrics-mount-point"></div>
+        
+        <!-- Controls Panel -->
+        <div class="rec-controls">
+            <!-- Info Row -->
+            <div class="rec-info-row">
+                 <div style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-right:10px;">
+                    <span style="color:#888; font-size:0.8rem;">반주(MR): </span>
+                    <span id="target-song-info" style="color:#00d2ff; font-weight:bold; font-size:0.9rem;">-</span>
+                 </div>
+                 <div style="display:flex; gap:5px;">
+                    <button id="preview-btn" class="tiny-btn" style="background:#005a9e; padding:4px 8px; font-size:0.8rem;">▶ 미리듣기</button>
+                    <button id="local-file-change-btn" class="tiny-btn" style="background:#444; padding:4px 8px; font-size:0.8rem;">📂 파일변경</button>
+                 </div>
+            </div>
+            
+            <!-- Mode Selection -->
+            <div style="display:flex; justify-content:center; gap:0; font-size:0.82rem; color:#aaa; margin: 6px 0; background:#1a1a1a; border-radius:8px; overflow:hidden; border:1px solid #333;">
+                <label id="label-mode-solo" style="flex:1; display:flex; align-items:center; justify-content:center; gap:4px; padding:8px 4px; cursor:pointer; border-right:1px solid #333; background:#005a9e; color:#fff; transition:background 0.2s;">
+                    <input type="radio" name="record-mode" id="record-mode-solo" checked style="display:none;">
+                    🎤 솔로
+                </label>
+                <label id="label-mode-duet" style="flex:1; display:flex; align-items:center; justify-content:center; gap:4px; padding:8px 4px; cursor:pointer; border-right:1px solid #333; background:transparent; color:#aaa; transition:background 0.2s;">
+                    <input type="radio" name="record-mode" id="record-mode-duet" style="display:none;">
+                    🎵 듀엣
+                </label>
+                <label id="label-mode-streaming" style="flex:1; display:flex; align-items:center; justify-content:center; gap:4px; padding:8px 4px; cursor:pointer; background:transparent; color:#aaa; transition:background 0.2s;">
+                    <input type="radio" name="record-mode" id="record-mode-streaming" style="display:none;">
+                    📡 스트리밍
+                </label>
+            </div>
+
+            <!-- 모드별 안내 문구 -->
+            <div id="headphone-warning" style="color:#ffa500; font-size:0.78rem; text-align:center; display:none; margin:3px 0 2px; padding:4px 8px; background:rgba(255,165,0,0.1); border-radius:4px; border:1px solid rgba(255,165,0,0.3);">
+                ⚠️ 이어폰 착용 필수! (하울링 방지)
+            </div>
+            <div id="streaming-warning" style="color:#00d2ff; font-size:0.78rem; text-align:center; display:none; margin:3px 0 2px; padding:4px 8px; background:rgba(0,210,255,0.08); border-radius:4px; border:1px solid rgba(0,210,255,0.25);">
+                📡 외부 앱(유튜브 등)을 재생한 뒤 녹음을 시작하세요. 팝업에서 <b>시스템 오디오 공유</b>를 반드시 체크해야 합니다.
+            </div>
+
+            <!-- Balance Slider Row (Moved Up) -->
+            <div class="rec-balance-row">
+                <span class="rec-balance-label">목소리</span>
+                <input type="range" id="volume-balance" class="rec-balance-slider" min="0" max="1" step="0.1" value="0.5">
+                <span class="rec-balance-label" style="text-align:right;">반주</span>
+            </div>
+            <!-- 스테레오 채널 분리: L=마이크, R=음원 (채점용) -->
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0; padding:6px 10px; background:rgba(0,90,158,0.12); border-radius:6px; border:1px solid rgba(0,90,158,0.3);">
+                <input type="checkbox" id="stereo-split-for-grading" checked title="녹음 파일을 스테레오로 저장 (왼쪽=마이크, 오른쪽=음원). 채점 시 분리 분석에 유리합니다.">
+                <label for="stereo-split-for-grading" style="font-size:0.8rem; color:#b0d4f0; cursor:pointer;">스테레오 채널 분리 (L=마이크, R=음원) · 채점용</label>
+            </div>
+
+            <!-- Visualizer & Meters Row -->
+            <div class="rec-visualizer-row">
+                <!-- Mic Meter (Left) -->
+                <div class="side-meter">
+                    <div id="meter-mic" class="side-meter-bar mic-bar"></div>
+                    <div class="side-meter-label">MIC</div>
+                </div>
+
+                <!-- Main Visualizer (Center) -->
+                <div class="center-visualizer">
+                    <canvas id="audio-visualizer" style="width: 100%; height: 100%;"></canvas>
+                    
+                    <!-- Time Display -->
+                    <div id="rec-time-display" class="rec-time-overlay">
+                        00:00
+                    </div>
+
+                    <!-- Master Volume (Top Left) -->
+                    <div style="position: absolute; top: 5px; left: 5px; display:flex; align-items:center; gap:5px; background: rgba(0,0,0,0.6); padding: 2px 5px; border-radius:4px; border: 1px solid #444; z-index: 10;">
+                        <span style="font-size:0.7rem;">🔊</span>
+                        <input type="range" id="rec-master-volume" min="0" max="1" step="0.05" value="1" style="width:50px; height:3px; accent-color: #fff;">
+                    </div>
+
+                    <!-- Monitoring Toggle (Top Right) -->
+                    <div style="position: absolute; top: 5px; right: 5px; z-index: 10;">
+                        <button id="monitoring-toggle-btn" class="tiny-btn" style="background: rgba(0,0,0,0.6); font-size: 0.65rem; padding: 2px 6px; border: 1px solid #555;">🔇 모니터링 끄기</button>
+                    </div>
+                </div>
+
+                <!-- MR Meter (Right) -->
+                <div class="side-meter">
+                    <div id="meter-mr" class="side-meter-bar mr-bar"></div>
+                    <div class="side-meter-label">MR</div>
+                </div>
+            </div>
+
+            <!-- Main Action Button (Rectangular) -->
+            <div class="rec-main-action" style="margin-top: 5px;">
+                <button id="start-recording-btn" class="rec-btn-rect">
+                    <span style="font-size:1.2rem;">🎤</span> 
+                    <span id="rec-btn-text">녹음 시작 / 정지</span>
+                </button>
+                
+                <!-- Post Record Actions -->
+                <div id="post-record-actions" style="display:none; width: 100%; flex-direction:column; gap:8px;">
+                    <div style="display:flex; gap:8px; width:100%;">
+                        <button id="studio-discard-btn" class="rec-btn-rect" style="background:#cc0000; flex:0.4; padding:12px 0;" title="삭제하고 다시 녹음">
+                            <span style="font-size:1.2rem;">🗑️</span>
+                        </button>
+                        <button id="studio-play-recorded-btn" class="rec-btn-rect" style="background:#005a9e; flex:1; padding:12px 0;">
+                            <span>▶ 들어보기</span>
+                        </button>
+                        <button id="studio-save-btn" class="rec-btn-rect" style="background:#28a745; flex:1; padding:12px 0;">
+                            <span>💾 저장하기</span>
+                        </button>
+                    </div>
+                    <!-- 들어보기 재생 컨트롤: 시크바, 곡 번호, 이전/다음 -->
+                    <div id="studio-playback-controls" style="display:none; width:100%; padding:8px; background:rgba(0,0,0,0.3); border-radius:8px; flex-direction:column; gap:6px;">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <span id="studio-track-info" style="font-size:0.75rem; color:#00d2ff; min-width:36px;">1/1</span>
+                            <input type="range" id="studio-seek-bar" min="0" max="100" value="0" style="flex:1; accent-color:#00d2ff; height:6px;">
+                            <span id="studio-time-text" style="font-size:0.7rem; color:#888; min-width:48px;">0:00/0:00</span>
+                        </div>
+                        <div style="display:flex; justify-content:center; gap:12px;">
+                            <button type="button" id="studio-prev-track" style="background:#444; border:none; color:#fff; padding:6px 12px; border-radius:6px; font-size:0.85rem; cursor:pointer;">⏮ 이전 곡</button>
+                            <button type="button" id="studio-next-track" style="background:#444; border:none; color:#fff; padding:6px 12px; border-radius:6px; font-size:0.85rem; cursor:pointer;">다음 곡 ⏭</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="record-result-modal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:9999; justify-content:center; align-items:center;">
+        <div class="modal-content" style="background:#222; padding:20px; border-radius:10px; width:85%; max-width:350px; text-align:center; color:#fff; border: 1px solid #444;">
+            <h3>💾 Save Recording</h3>
+            <p style="color:#aaa; font-size:0.9rem; margin-bottom:20px;">원하는 형식으로 저장해 주세요.</p>
+            
+            <div id="score-result-text" style="margin-bottom:15px; font-weight:bold; color:#00d2ff;"></div>
+
+            <!-- [V101.0] 녹음 미리듣기 플레이어 제거 (스튜디오에서 직접 하므로) -->
+
+            <div style="display:flex; flex-direction:column; gap:10px;">
+                <div style="display:flex; gap:10px;">
+                    <button id="save-to-device-btn" class="tiny-btn" style="flex:1; padding:12px; background:#0078d7;" onclick="saveRecordingToDevice('webm')">💾 WebM</button>
+                    <button id="save-to-device-mp3-btn" class="tiny-btn" style="flex:1; padding:12px; background:#28a745;" onclick="saveRecordingToDevice('mp3')">🎵 MP3</button>
+                </div>
+                <button id="check-score-btn" class="tiny-btn" style="padding:12px; background:#005a9e;">💯 점수 확인 (AI)</button>
+                <div style="display:flex; gap:10px; margin-top:5px;">
+                    <button id="close-result-btn" class="tiny-btn" style="flex:1; padding:12px; background:#555;">취소 (스튜디오로)</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+<!-- [EQ INTERCEPTOR] mobile.js가 만드는 AudioContext/Source를 가로채서 EQ가 재사용할 수 있게 함 -->
+<script>
+(function(){
+    const _origCreate = AudioContext.prototype.createMediaElementSource;
+    AudioContext.prototype.createMediaElementSource = function(element) {
+        const node = _origCreate.call(this, element);
+        if (element && element.id === 'audio-player') {
+            window._eqSharedCtx    = this;
+            window._eqSharedSource = node;
+            console.log('[EQ Interceptor] Captured audio-player source node');
+        }
+        return node;
+    };
+})();
+</script>
+<script src="{{ url_for('static', filename='js/mobile.js') }}"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsmediatags/3.9.5/jsmediatags.min.js"></script>
+<script src="{{ url_for('static', filename='js/recording_logic.js') }}"></script>
+
+    <!-- [V1.3] 스트리밍 모드 플로팅 컨트롤 팝업 (body 최상단에 표시되도록 JS에서 이동) -->
+    <div id="streaming-float-popup" style="
+        display: none;
+        position: fixed;
+        top: 80px;
+        right: 16px;
+        z-index: 2147483646;
+        background: rgba(18, 18, 18, 0.98);
+        border: 1px solid #444;
+        border-radius: 14px;
+        padding: 12px 14px;
+        width: 190px;
+        box-shadow: 0 8px 32px rgba(0,0,0,0.7);
+        backdrop-filter: blur(10px);
+        user-select: none;
+        pointer-events: auto;
+    ">
+        <!-- 드래그 핸들 (드래그만 터치, 버튼은 클릭 전달) -->
+        <div id="streaming-float-handle" style="
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 10px;
+            cursor: move;
+            touch-action: none;
+        ">
+            <span style="font-size: 0.7rem; color: #888; letter-spacing: 0.05em;">⠿ 스트리밍 녹음</span>
+            <span id="streaming-float-count" style="font-size: 0.7rem; color: #00d2ff; font-weight: bold;"></span>
+        </div>
+
+        <!-- 상태 표시 -->
+        <div id="streaming-float-status" style="
+            text-align: center;
+            font-size: 0.75rem;
+            margin-bottom: 8px;
+            padding: 4px 8px;
+            border-radius: 6px;
+            background: rgba(255,255,255,0.05);
+            color: #aaa;
+        ">🎵 음악을 재생하세요</div>
+
+        <!-- 누적 시간 + 현재 곡 시간 -->
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <div style="font-size:0.68rem; color:#666;">누적</div>
+            <div id="streaming-float-total" style="font-size:0.85rem; font-family:monospace; color:#888;">00:00</div>
+            <div id="streaming-float-time" style="font-size:1.0rem; font-family:monospace; font-weight:bold; color:#00d2ff; display:none;">00:00</div>
+        </div>
+
+        <!-- PiP: 다른 탭(스트림)으로 가도 창이 항상 위에 떠 있음. 버튼 클릭 시에만 시도(사용자 제스처 필요) -->
+        <button type="button" id="streaming-float-pip-btn" style="
+            width: 100%;
+            padding: 6px 0;
+            border: 1px solid #005a9e;
+            border-radius: 6px;
+            background: rgba(0,90,158,0.25);
+            color: #00d2ff;
+            font-size: 0.78rem;
+            cursor: pointer;
+            margin-bottom: 8px;
+            touch-action: manipulation;
+        ">🪟 항상 위에 띄우기 (PiP)</button>
+
+        <!-- 녹음 중지 / 대기 취소 버튼 -->
+        <button type="button" id="streaming-float-btn" style="
+            width: 100%;
+            padding: 9px 0;
+            border: none;
+            border-radius: 8px;
+            background: #7a5500;
+            color: #fff;
+            font-size: 0.85rem;
+            font-weight: bold;
+            cursor: pointer;
+            margin-bottom: 6px;
+            transition: background 0.2s;
+            touch-action: manipulation;
+        ">⏹ 대기 취소</button>
+
+        <!-- 완료 버튼 (녹음이 1개 이상 있을 때만 활성화) -->
+        <button type="button" id="streaming-float-done" style="
+            width: 100%;
+            padding: 9px 0;
+            border: none;
+            border-radius: 8px;
+            background: #1a3a1a;
+            color: #666;
+            font-size: 0.85rem;
+            font-weight: bold;
+            cursor: not-allowed;
+            transition: background 0.2s, color 0.2s;
+            touch-action: manipulation;
+        ">✅ 녹음 완료 (저장하기)</button>
+    </div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════════
+// [JUKEBOX EQ ENGINE] Web Audio API 이퀄라이저 (mobile.html 통합형)
+// ═══════════════════════════════════════════════════════════════════
+
+(function() {
+    'use strict';
+
+    // ── 상태 변수 ──────────────────────────────────────────────────
+    let _eqCtx = null;           // AudioContext
+    let _eqSource = null;        // MediaElementSourceNode
+    let _eqAnalyser = null;      // AnalyserNode
+    let _eqFilters = [];         // 5-band peaking filters
+    let _eqBoost = null;         // Low-shelf bass boost
+    let _eqPresenceNode = null;  // Peaking filter for presence
+    let _eqCompressor = null;    // DynamicsCompressorNode
+    let _eqStereoSplitter = null;// For stereo widening
+    let _eqStereoMerger = null;
+    let _eqDelayL = null;
+    let _eqDelayR = null;
+    let _eqConvolver = null;     // Reverb (ConvolverNode)
+    let _eqReverbGain = null;    // Wet reverb gain
+    let _eqDryGain = null;       // Dry signal gain
+    let _eqActive = false;       // 패널이 open 상태인지
+    let _eqInitialized = false;  // AudioContext 초기화 여부
+    let _eqRafId = null;         // requestAnimationFrame ID
+    let _eqCompActive = false;
+    let _eqStereoAmount = 0;
+    let _eqReverbAmount = 0;
+
+    const EQ_FREQS = [60, 150, 310, 600, 1000, 2000, 3500, 12000];
+    const EQ_Q    = [1.2, 1.0, 1.0, 1.2,  1.0,  1.2,  1.2,  1.5];
+
+    // 8밴드 프리셋: [60,150,310,600,1k,2k,3.5k,12k, bass, presence]
+    const PRESETS = {
+        flat:      { bands:[0, 0, 0, 0, 0, 0, 0, 0],         bass:0,  presence:0  },
+        pop:       { bands:[-1, 1, 2, 1, 3, 4, 3, 2],        bass:2,  presence:3  },
+        rock:      { bands:[4, 3, 2, 0,-1, 2, 3, 4],         bass:4,  presence:2  },
+        jazz:      { bands:[3, 2, 1, 2, 0, 1, 1, 2],         bass:3,  presence:0  },
+        bass:      { bands:[8, 6, 4, 1,-1,-2,-2,-1],         bass:8,  presence:-1 },
+        vocal:     { bands:[-2,-1,-1, 1, 3, 5, 4, 3],        bass:0,  presence:5  },
+        classical: { bands:[3, 2, 1, 0, 0, 1, 1, 3],         bass:2,  presence:1  },
+    };
+
+    // ── 손상 파일 YouTube 교체 ─────────────────────────────────────
+    window.replaceWithYoutube = function() {
+        const audio = document.getElementById('audio-player');
+        const trackTitle = document.getElementById('track-title');
+        const songName = trackTitle ? trackTitle.textContent : '현재 곡';
+
+        // 현재 재생 경로: 활성 song-item의 data-path 또는 audio src에서 추출
+        let filePath = null;
+        const activeItem = document.querySelector('.song-item.active, .list-item.playing, .song-item.now-playing');
+        if (activeItem) {
+            filePath = activeItem.getAttribute('data-path');
+        }
+        // fallback: audio src URL에서 path 파라미터 추출
+        if (!filePath && audio && audio.src) {
+            try {
+                const url = new URL(audio.src);
+                filePath = url.searchParams.get('path') || url.pathname;
+            } catch(e) {}
+        }
+
+        if (!filePath) {
+            alert('재생 중인 곡 경로를 찾을 수 없습니다.');
+            return;
+        }
+        if (!confirm(`⚠️ 손상 파일 교체\n\n"${songName}"\n\nYouTube에서 오디오를 다운로드하여 현재 파일을 교체합니다.\n원본은 .bak 파일로 백업됩니다.\n\n계속하시겠습니까?`)) return;
+
+        // 진행 토스트 표시
+        let toast = document.getElementById('replace-toast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'replace-toast';
+            toast.style.cssText = 'position:fixed; bottom:180px; left:50%; transform:translateX(-50%); background:rgba(255,140,0,0.95); color:#fff; padding:10px 20px; border-radius:20px; font-size:0.85rem; z-index:99999; text-align:center; white-space:nowrap;';
+            document.body.appendChild(toast);
+        }
+        toast.style.background = 'rgba(255,140,0,0.95)';
+        toast.textContent = '⏳ YouTube에서 다운로드 중... (1~2분 소요)';
+        toast.style.display = 'block';
+
+        fetch('/api/replace_with_youtube', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({file_path: filePath})
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.ok) {
+                toast.style.background = 'rgba(0,180,80,0.95)';
+                toast.textContent = '✅ ' + (data.message || '교체 완료');
+                // 현재 곡 재로드
+                if (audio && audio.src) {
+                    const src = audio.src;
+                    audio.pause();
+                    audio.src = '';
+                    setTimeout(() => { audio.src = src; audio.play(); }, 800);
+                }
+            } else {
+                toast.style.background = 'rgba(200,0,0,0.95)';
+                toast.textContent = '❌ ' + (data.error || '교체 실패');
+            }
+            setTimeout(() => { toast.style.display = 'none'; }, 6000);
+        })
+        .catch(() => {
+            toast.style.background = 'rgba(200,0,0,0.95)';
+            toast.textContent = '❌ 네트워크 오류';
+            setTimeout(() => { toast.style.display = 'none'; }, 4000);
+        });
+    };
+
+    // ── AudioContext 초기화 ─────────────────────────────────────────
+    function initEQEngine() {
+        if (_eqInitialized) return true;
+        const audioEl = document.getElementById('audio-player');
+        if (!audioEl) { console.warn('[EQ] audio-player not found'); return false; }
+
+        try {
+            // mobile.js가 이미 만든 AudioContext/Source를 인터셉터로 캡처한 것을 재사용
+            if (window._eqSharedCtx && window._eqSharedSource) {
+                _eqCtx    = window._eqSharedCtx;
+                _eqSource = window._eqSharedSource;
+                console.log('[EQ] Reusing AudioContext from mobile.js');
+            } else {
+                // 아직 mobile.js가 초기화 안 된 경우 → 재생 유도
+                console.warn('[EQ] Shared AudioContext not ready yet');
+                return false;
+            }
+
+            _eqAnalyser = _eqCtx.createAnalyser();
+            _eqAnalyser.fftSize = 256;
+            _eqAnalyser.smoothingTimeConstant = 0.8;
+
+            // 5-band Peaking EQ
+            _eqFilters = EQ_FREQS.map((f, i) => {
+                const node = _eqCtx.createBiquadFilter();
+                node.type = 'peaking';
+                node.frequency.value = f;
+                node.Q.value = EQ_Q[i];
+                node.gain.value = 0;
+                return node;
+            });
+
+            // Low-shelf Bass Boost
+            _eqBoost = _eqCtx.createBiquadFilter();
+            _eqBoost.type = 'lowshelf';
+            _eqBoost.frequency.value = 200;
+            _eqBoost.gain.value = 0;
+
+            // Presence (peaking ~3kHz)
+            _eqPresenceNode = _eqCtx.createBiquadFilter();
+            _eqPresenceNode.type = 'peaking';
+            _eqPresenceNode.frequency.value = 3000;
+            _eqPresenceNode.Q.value = 0.8;
+            _eqPresenceNode.gain.value = 0;
+
+            // Compressor — 부드러운 리미터 역할만 (음량 죽임 방지)
+            _eqCompressor = _eqCtx.createDynamicsCompressor();
+            _eqCompressor.threshold.value = -6;   // -24 → -6 : 피크만 살짝 제한
+            _eqCompressor.knee.value = 10;         // 30 → 10 : 부드럽게
+            _eqCompressor.ratio.value = 2;         // 10:1 → 2:1 : 거의 투명하게
+            _eqCompressor.attack.value = 0.01;     // 0.003 → 0.01
+            _eqCompressor.release.value = 0.15;    // 0.25 → 0.15
+
+            // Stereo Widener: ChannelSplitter → Delay on sides → Merger
+            _eqStereoSplitter = _eqCtx.createChannelSplitter(2);
+            _eqStereoMerger   = _eqCtx.createChannelMerger(2);
+            _eqDelayL = _eqCtx.createDelay(0.02);
+            _eqDelayR = _eqCtx.createDelay(0.02);
+            _eqDelayL.delayTime.value = 0;
+            _eqDelayR.delayTime.value = 0;
+
+            // Reverb (Convolver)
+            _eqConvolver  = _eqCtx.createConvolver();
+            _eqReverbGain = _eqCtx.createGain(); _eqReverbGain.gain.value = 0;
+            _eqDryGain    = _eqCtx.createGain();  _eqDryGain.gain.value   = 1;
+            _buildImpulse(1.5, 3); // 기본 impulse response 생성
+
+            // ── 노드 연결 체인 ──────────────────────────────────────
+            // mobile.js의 Source → destination 연결을 끊고 EQ 체인으로 대체
+            try { _eqSource.disconnect(); } catch(e) {}
+
+            let chain = _eqSource;
+            _eqFilters.forEach(f => { chain.connect(f); chain = f; });
+            chain.connect(_eqBoost);
+            _eqBoost.connect(_eqPresenceNode);
+
+            // Presence → StereoSplitter
+            _eqPresenceNode.connect(_eqStereoSplitter);
+            _eqStereoSplitter.connect(_eqDelayL, 0);
+            _eqStereoSplitter.connect(_eqDelayR, 1);
+            _eqDelayL.connect(_eqStereoMerger, 0, 0);
+            _eqDelayR.connect(_eqStereoMerger, 0, 1);
+
+            // Stereo → Dry/Reverb split
+            _eqStereoMerger.connect(_eqDryGain);
+            _eqStereoMerger.connect(_eqConvolver);
+            _eqConvolver.connect(_eqReverbGain);
+
+            // Dry + Reverb → Analyser → Destination (컴프 OFF 기본: 체인 밖)
+            _eqDryGain.connect(_eqAnalyser);
+            _eqReverbGain.connect(_eqAnalyser);
+            _eqAnalyser.connect(_eqCtx.destination);
+
+            _eqInitialized = true;
+            console.log('[EQ] Audio engine initialized');
+            return true;
+        } catch(e) {
+            console.error('[EQ] Init failed:', e);
+            return false;
+        }
+    }
+
+    // ── 임펄스 응답 생성 (간단한 Reverb) ───────────────────────────
+    function _buildImpulse(duration, decay) {
+        if (!_eqCtx || !_eqConvolver) return;
+        const sr = _eqCtx.sampleRate;
+        const len = sr * duration;
+        const buf = _eqCtx.createBuffer(2, len, sr);
+        for (let ch = 0; ch < 2; ch++) {
+            const d = buf.getChannelData(ch);
+            for (let i = 0; i < len; i++) {
+                d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+            }
+        }
+        _eqConvolver.buffer = buf;
+    }
+
+    // ── EQ 밴드 설정 ────────────────────────────────────────────────
+    window.setEQBand = function(index, val) {
+        val = parseFloat(val);
+        if (_eqFilters[index]) _eqFilters[index].gain.value = val;
+        const disp = document.getElementById('eq-db-' + index);
+        if (disp) disp.textContent = (val >= 0 ? '+' : '') + val.toFixed(1) + 'dB';
+        _updateStatusDot();
+    };
+
+    window.setEQBoost = function(val) {
+        val = parseFloat(val);
+        if (_eqBoost) _eqBoost.gain.value = val;
+        const disp = document.getElementById('eq-db-boost');
+        if (disp) disp.textContent = (val >= 0 ? '+' : '') + val.toFixed(1);
+        _updateStatusDot();
+    };
+
+    window.setPresence = function(val) {
+        val = parseFloat(val);
+        if (_eqPresenceNode) _eqPresenceNode.gain.value = val;
+        const disp = document.getElementById('eq-presence-val');
+        if (disp) disp.textContent = (val >= 0 ? '+' : '') + val.toFixed(1) + 'dB';
+        _updateStatusDot();
+    };
+
+    window.setStereoWide = function(val) {
+        val = parseFloat(val); // 0~1
+        _eqStereoAmount = val;
+        const delay = val * 0.012; // 최대 12ms Haas effect
+        if (_eqDelayL) _eqDelayL.delayTime.value = delay;
+        if (_eqDelayR) _eqDelayR.delayTime.value = delay * 0.7;
+        const disp = document.getElementById('eq-wide-val');
+        if (disp) disp.textContent = (1 + val).toFixed(1) + 'x';
+        _updateStatusDot();
+    };
+
+    window.setReverb = function(val) {
+        val = parseFloat(val);
+        _eqReverbAmount = val;
+        if (_eqReverbGain) _eqReverbGain.gain.value = val * 0.6;
+        if (_eqDryGain)    _eqDryGain.gain.value    = 1 - val * 0.3;
+        const disp = document.getElementById('eq-reverb-val');
+        if (disp) disp.textContent = Math.round(val * 100) + '%';
+        _updateStatusDot();
+    };
+
+    window.setCompressor = function(on) {
+        _eqCompActive = on;
+        const bg  = document.getElementById('comp-toggle-bg');
+        const dot = document.getElementById('comp-toggle-dot');
+        if (on) {
+            // 실제 체인에 삽입: DryGain/ReverbGain → Compressor → Analyser
+            try { _eqDryGain.disconnect(_eqAnalyser); } catch(e) {}
+            try { _eqReverbGain.disconnect(_eqAnalyser); } catch(e) {}
+            _eqDryGain.connect(_eqCompressor);
+            _eqReverbGain.connect(_eqCompressor);
+            _eqCompressor.connect(_eqAnalyser);
+            if (bg)  bg.style.background  = '#ffcc44';
+            if (dot) { dot.style.left = '16px'; dot.style.background = '#fff'; }
+        } else {
+            // 체인에서 완전히 제거: DryGain/ReverbGain → 직접 Analyser
+            try { _eqDryGain.disconnect(_eqCompressor); } catch(e) {}
+            try { _eqReverbGain.disconnect(_eqCompressor); } catch(e) {}
+            try { _eqCompressor.disconnect(_eqAnalyser); } catch(e) {}
+            _eqDryGain.connect(_eqAnalyser);
+            _eqReverbGain.connect(_eqAnalyser);
+            if (bg)  bg.style.background  = '#333';
+            if (dot) { dot.style.left = '2px'; dot.style.background = '#888'; }
+        }
+        _updateStatusDot();
+    };
+
+    // ── 프리셋 적용 ──────────────────────────────────────────────────
+    window.applyPreset = function(name) {
+        if (!_eqInitialized) { if (!initEQEngine()) return; }
+        if (_eqCtx && _eqCtx.state === 'suspended') _eqCtx.resume();
+
+        const p = PRESETS[name];
+        if (!p) return;
+
+        // 밴드 슬라이더 + 값 업데이트
+        p.bands.forEach((v, i) => {
+            const sl = document.getElementById('eq-s' + i);
+            if (sl) { sl.value = v; setEQBand(i, v); }
+        });
+        // Bass
+        const bsl = document.getElementById('eq-boost');
+        if (bsl) { bsl.value = p.bass; setEQBoost(p.bass); }
+        // Presence
+        const psl = document.getElementById('eq-presence');
+        if (psl) { psl.value = p.presence; setPresence(p.presence); }
+
+        // 프리셋 버튼 하이라이트
+        document.querySelectorAll('.eq-preset-btn').forEach(btn => {
+            btn.style.background = '#2a2a2a';
+            btn.style.color = '#aaa';
+            btn.style.borderColor = '#444';
+        });
+        const el = document.querySelector(`.eq-preset-btn[onclick="applyPreset('${name}')"]`);
+        if (el) { el.style.background = '#003830'; el.style.color = '#00ffcc'; el.style.borderColor = '#00ffcc'; }
+    };
+
+    // ── 비주얼라이저 그리기 ──────────────────────────────────────────
+    function drawEQVisualizer() {
+        if (!_eqActive || !_eqAnalyser) return;
+        _eqRafId = requestAnimationFrame(drawEQVisualizer);
+
+        const canvas = document.getElementById('eq-visualizer');
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        const W = canvas.offsetWidth, H = canvas.offsetHeight;
+        if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+
+        const buf = new Uint8Array(_eqAnalyser.frequencyBinCount);
+        _eqAnalyser.getByteFrequencyData(buf);
+
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, W, H);
+
+        const barCount = Math.min(buf.length, 80);
+        const barW = W / barCount - 1;
+
+        for (let i = 0; i < barCount; i++) {
+            const t = buf[i] / 255;
+            const bH = t * H;
+            const hue = 150 + i * 0.8; // green → teal
+            const grad = ctx.createLinearGradient(0, H - bH, 0, H);
+            grad.addColorStop(0, `hsla(${hue}, 100%, 60%, 0.9)`);
+            grad.addColorStop(1, `hsla(${hue}, 100%, 30%, 0.6)`);
+            ctx.fillStyle = grad;
+            ctx.fillRect(i * (barW + 1), H - bH, barW, bH);
+        }
+    }
+
+    // ── 카라오케 가사 동기화 ─────────────────────────────────────────
+    let _eqLyricPollId = null;
+
+    function _pollKaraokeLine() {
+        if (!_eqActive) return;
+        try {
+            const prev = document.getElementById('eq-lyric-prev');
+            const curr = document.getElementById('eq-lyric-current');
+            const next = document.getElementById('eq-lyric-next');
+            if (!curr) return;
+
+            // mobile.js 는 window.lyricsData 배열 + .lyric-active 클래스로 현재 줄을 표시
+            const activeEl = document.querySelector('#lyrics-content .lyric-active');
+
+            if (activeEl) {
+                // ID가 "line-N" 형식 → 인덱스 추출
+                const idMatch = activeEl.id && activeEl.id.match(/^line-(\d+)$/);
+                const idx = idMatch ? parseInt(idMatch[1]) : -1;
+                const data = window.lyricsData;
+
+                if (idx >= 0 && data && data.length) {
+                    curr.textContent = data[idx].text || '';
+                    prev.textContent = idx > 0 ? (data[idx - 1].text || '') : '';
+                    next.textContent = idx < data.length - 1 ? (data[idx + 1].text || '') : '';
+                } else {
+                    curr.textContent = activeEl.textContent.trim();
+                    prev.textContent = '';
+                    next.textContent = '';
+                }
+            } else {
+                // 가사 없거나 아직 싱크 전 → 곡명 표시
+                const titleEl = document.getElementById('track-title');
+                const titleText = titleEl ? titleEl.textContent.trim() : '';
+                if (curr.textContent !== titleText) {
+                    curr.textContent = titleText;
+                    prev.textContent = '';
+                    next.textContent = '';
+                }
+            }
+        } catch(e) {}
+        _eqLyricPollId = setTimeout(_pollKaraokeLine, 300);
+    }
+
+    // ── 패널 열기/닫기 ───────────────────────────────────────────────
+    window.toggleEQPanel = function() {
+        _eqActive ? closeEQPanel() : openEQPanel();
+    };
+
+    window.openEQPanel = function() {
+        if (!initEQEngine()) {
+            alert('먼저 곡을 재생한 후 EQ를 켜 주세요.');
+            return;
+        }
+        if (_eqCtx.state === 'suspended') _eqCtx.resume();
+        _eqActive = true;
+
+        const panel = document.getElementById('eq-panel');
+        if (panel) { panel.style.display = 'flex'; }
+
+        // EQ FAB 버튼 하이라이트
+        const fab = document.getElementById('eq-fab-btn');
+        if (fab) { fab.style.background = 'rgba(0,255,204,0.3)'; fab.style.borderColor = '#00ffcc'; fab.textContent = '🎛️'; }
+
+        // 비주얼라이저 시작
+        if (_eqRafId) cancelAnimationFrame(_eqRafId);
+        drawEQVisualizer();
+
+        // 가사 폴링 시작
+        if (_eqLyricPollId) clearTimeout(_eqLyricPollId);
+        _pollKaraokeLine();
+
+        _updateStatusDot();
+    };
+
+    window.closeEQPanel = function() {
+        _eqActive = false;
+        const panel = document.getElementById('eq-panel');
+        if (panel) panel.style.display = 'none';
+
+        const fab = document.getElementById('eq-fab-btn');
+        if (fab) { fab.style.background = 'rgba(0,255,204,0.12)'; fab.style.borderColor = 'rgba(0,255,204,0.3)'; }
+
+        if (_eqRafId) { cancelAnimationFrame(_eqRafId); _eqRafId = null; }
+        if (_eqLyricPollId) { clearTimeout(_eqLyricPollId); _eqLyricPollId = null; }
+
+        // AudioContext는 유지 (설정값 보존 + 오디오 계속 흐름)
+    };
+
+    // ── 상태 도트 업데이트 ───────────────────────────────────────────
+    function _updateStatusDot() {
+        const dot = document.getElementById('eq-status-dot');
+        if (!dot) return;
+        const anyActive = _eqInitialized && (
+            _eqFilters.some(f => f && Math.abs(f.gain.value) > 0.1) ||
+            (_eqBoost && Math.abs(_eqBoost.gain.value) > 0.1) ||
+            (_eqPresenceNode && Math.abs(_eqPresenceNode.gain.value) > 0.1) ||
+            _eqStereoAmount > 0.05 || _eqReverbAmount > 0.05 || _eqCompActive
+        );
+        dot.style.background = anyActive ? '#00ffcc' : '#444';
+        dot.style.boxShadow  = anyActive ? '0 0 6px #00ffcc' : 'none';
+    }
+
+    // ── AudioContext resume on user interaction ──────────────────────
+    document.addEventListener('click', function() {
+        if (_eqCtx && _eqCtx.state === 'suspended') _eqCtx.resume();
+    }, { passive: true });
+
+})();
+</script>
+
+<!-- ===== [README / Help] Modal ===== -->
+<div id="readme-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.85); z-index:99996; align-items:center; justify-content:center; padding:16px;">
+    <div style="background:#1a1a2e; border:1px solid #333; border-radius:12px; width:100%; max-width:720px; max-height:90vh; color:#e8e8f0; box-shadow:0 12px 40px rgba(0,0,0,0.7); display:flex; flex-direction:column;">
+        <div style="display:flex; align-items:center; justify-content:space-between; padding:14px 18px; border-bottom:1px solid #2a2a40;">
+            <div style="font-size:16px; font-weight:700;">📖 Jukebox</div>
+            <div style="display:flex; align-items:center; gap:8px;">
+                <select id="readme-lang" style="background:#0f0f1a; color:#e8e8f0; border:1px solid #333; padding:5px 8px; border-radius:6px; font-size:13px; cursor:pointer;">
+                    <option value="en">English</option>
+                    <option value="ko">한국어</option>
+                    <option value="ja">日本語</option>
+                    <option value="zh">中文</option>
+                    <option value="es">Español</option>
+                    <option value="fr">Français</option>
+                    <option value="de">Deutsch</option>
+                    <option value="it">Italiano</option>
+                    <option value="pt">Português</option>
+                </select>
+                <button onclick="closeReadme()" style="background:transparent; color:#aaa; border:1px solid #444; border-radius:6px; padding:5px 12px; font-size:13px; cursor:pointer;">✕</button>
+            </div>
+        </div>
+        <div id="readme-content" style="padding:20px 22px; overflow-y:auto; flex:1; line-height:1.65; font-size:14px;">
+            <div id="readme-loading" style="text-align:center; padding:60px 20px; color:#888;">Loading…</div>
+            <div id="readme-rendered" style="display:none;"></div>
+        </div>
+        <div style="padding:10px 18px; border-top:1px solid #2a2a40; font-size:11px; color:#666; text-align:center;">
+            <span id="readme-source-info"></span>
+        </div>
+    </div>
+</div>
+
+<script>
+(function(){
+    var STORAGE_KEY = 'jukebox_readme_seen_v1';
+
+    window.openReadme = function(forceLang) {
+        var modal = document.getElementById('readme-modal');
+        modal.style.display = 'flex';
+        var lang = forceLang || localStorage.getItem('jukebox_readme_lang') || detectLang();
+        document.getElementById('readme-lang').value = lang;
+        loadReadme(lang);
+    };
+
+    window.closeReadme = function() {
+        document.getElementById('readme-modal').style.display = 'none';
+        try { localStorage.setItem(STORAGE_KEY, '1'); } catch(e){}
+    };
+
+    function detectLang() {
+        var supported = ['en','ko','ja','zh','es','fr','de','it','pt'];
+        var nav = (navigator.language || 'en').toLowerCase().split('-')[0];
+        return supported.indexOf(nav) >= 0 ? nav : 'en';
+    }
+
+    function loadReadme(lang) {
+        var loading = document.getElementById('readme-loading');
+        var rendered = document.getElementById('readme-rendered');
+        var info = document.getElementById('readme-source-info');
+        loading.style.display = 'block';
+        loading.textContent = 'Loading… (first-time translation may take 5–10 seconds)';
+        rendered.style.display = 'none';
+        info.textContent = '';
+        try { localStorage.setItem('jukebox_readme_lang', lang); } catch(e){}
+
+        fetch('/api/readme?lang=' + encodeURIComponent(lang))
+            .then(function(r){ return r.json().then(function(d){ return { ok: r.ok, data: d }; }); })
+            .then(function(res){
+                if (!res.ok) throw new Error(res.data.error || 'failed');
+                // Simple markdown rendering (headers, bold, italic, code blocks, lists, links)
+                var html = simpleMarkdown(res.data.content);
+                rendered.innerHTML = html;
+                rendered.querySelectorAll('a').forEach(function(a){ a.target = '_blank'; a.rel = 'noopener'; });
+                loading.style.display = 'none';
+                rendered.style.display = 'block';
+                document.getElementById('readme-content').scrollTop = 0;
+                var src = res.data.source;
+                info.textContent = src === 'ai' ? '🤖 AI translated (cached)' : (src === 'cache' ? '💾 Cached translation' : '');
+            })
+            .catch(function(err){
+                loading.textContent = 'Load failed: ' + (err.message || err);
+            });
+    }
+
+    function simpleMarkdown(md) {
+        // Minimal markdown→HTML (no external lib needed)
+        var lines = md.split('\n');
+        var html = [];
+        var inCode = false, codeBlock = [];
+        for (var i = 0; i < lines.length; i++) {
+            var ln = lines[i];
+            if (ln.match(/^```/)) {
+                if (inCode) {
+                    html.push('<pre style="background:#0a0a15;padding:12px;border-radius:6px;overflow-x:auto;font-size:12px;line-height:1.4;border:1px solid #333;margin:8px 0;">' + codeBlock.join('\n') + '</pre>');
+                    codeBlock = []; inCode = false;
+                } else { inCode = true; }
+                continue;
+            }
+            if (inCode) { codeBlock.push(escHtml(ln)); continue; }
+            // Headers
+            if (ln.match(/^######\s/)) { html.push('<h6 style="margin:16px 0 6px;color:#8b87b5;">' + inline(ln.slice(7)) + '</h6>'); continue; }
+            if (ln.match(/^#####\s/))  { html.push('<h5 style="margin:16px 0 6px;color:#8b87b5;">' + inline(ln.slice(6)) + '</h5>'); continue; }
+            if (ln.match(/^####\s/))   { html.push('<h4 style="margin:18px 0 8px;color:#b8b4d8;">' + inline(ln.slice(5)) + '</h4>'); continue; }
+            if (ln.match(/^###\s/))    { html.push('<h3 style="margin:20px 0 8px;color:#e0ddf0;font-size:15px;">' + inline(ln.slice(4)) + '</h3>'); continue; }
+            if (ln.match(/^##\s/))     { html.push('<h2 style="margin:24px 0 10px;color:#fff;font-size:17px;border-bottom:1px solid #2a2a40;padding-bottom:6px;">' + inline(ln.slice(3)) + '</h2>'); continue; }
+            if (ln.match(/^#\s/))      { html.push('<h1 style="margin:24px 0 12px;color:#fff;font-size:20px;">' + inline(ln.slice(2)) + '</h1>'); continue; }
+            // HR
+            if (ln.match(/^---+$/))    { html.push('<hr style="border:none;border-top:1px solid #333;margin:20px 0;">'); continue; }
+            // List items
+            if (ln.match(/^[-*]\s/))   { html.push('<div style="padding-left:16px;margin:3px 0;">• ' + inline(ln.slice(2)) + '</div>'); continue; }
+            // Blockquote
+            if (ln.match(/^>\s/))      { html.push('<div style="border-left:3px solid #2a9d8f;padding:6px 12px;margin:8px 0;color:#aaa;font-style:italic;">' + inline(ln.slice(2)) + '</div>'); continue; }
+            // Table (simple)
+            if (ln.match(/^\|/)) {
+                if (ln.match(/^\|[\s-|]+$/)) continue; // separator row
+                var cells = ln.split('|').filter(function(c){return c.trim();});
+                html.push('<div style="display:flex;gap:8px;padding:3px 0;font-size:13px;">' + cells.map(function(c){return '<span style="flex:1;">' + inline(c.trim()) + '</span>';}).join('') + '</div>');
+                continue;
+            }
+            // Empty line
+            if (!ln.trim()) { html.push('<div style="height:8px;"></div>'); continue; }
+            // Normal paragraph
+            html.push('<p style="margin:6px 0;">' + inline(ln) + '</p>');
+        }
+        if (inCode && codeBlock.length) {
+            html.push('<pre style="background:#0a0a15;padding:12px;border-radius:6px;overflow-x:auto;font-size:12px;">' + codeBlock.join('\n') + '</pre>');
+        }
+        return html.join('\n');
+    }
+    function escHtml(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+    function inline(s) {
+        s = escHtml(s);
+        s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+        s = s.replace(/\*(.+?)\*/g, '<em>$1</em>');
+        s = s.replace(/`([^`]+)`/g, '<code style="background:#0a0a15;padding:1px 5px;border-radius:3px;font-size:12px;">$1</code>');
+        s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" style="color:#2a9d8f;">$1</a>');
+        return s;
+    }
+
+    document.getElementById('readme-lang').addEventListener('change', function(){ loadReadme(this.value); });
+    document.getElementById('readme-modal').addEventListener('click', function(e){ if (e.target === this) closeReadme(); });
+
+    // Auto-popup on first visit (once only)
+    function autoPopupIfFirstVisit() {
+        try { if (localStorage.getItem(STORAGE_KEY)) return; } catch(e){ return; }
+        if (new URLSearchParams(location.search).get('autoplay') === '1') return;
+        setTimeout(function(){ openReadme(); }, 800);
+    }
+    if (document.readyState === 'loading')
+        document.addEventListener('DOMContentLoaded', autoPopupIfFirstVisit);
+    else
+        autoPopupIfFirstVisit();
+})();
+</script>
+
+<!-- ===== [공유 기능] 모달 ===== -->
+<div id="share-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:99997; align-items:center; justify-content:center; padding:24px;">
+    <div style="background:#1a1a2e; border:1px solid #333; border-radius:12px; padding:24px; width:100%; max-width:380px; color:#fff; box-shadow:0 12px 40px rgba(0,0,0,0.6);">
+        <div style="font-size:18px; font-weight:700; margin-bottom:20px;">🔗 공유하기</div>
+        <div id="share-what-wrap" style="margin-bottom:20px;">
+            <div style="font-size:12px; color:#888; margin-bottom:10px;">무엇을 보낼까요?</div>
+            <div id="share-what-options"></div>
+        </div>
+        <div style="font-size:12px; color:#888; margin-bottom:10px;">어떻게 보낼까요?</div>
+        <div id="share-how-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:16px;"></div>
+        <button onclick="closeShareMenu()" style="width:100%; padding:10px; background:transparent; color:#aaa; border:1px solid #444; border-radius:8px; cursor:pointer;">취소</button>
+    </div>
+</div>
+
+<!-- ===== [공유 기능] JS ===== -->
+<script>
+(function(){
+    var selectedWhat = 'song';
+
+    window.openShareMenu = function() {
+        var path = (typeof currentPath !== 'undefined' && currentPath) ? currentPath : '';
+        var inPlaylist = window.CURRENT_BROWSE_MODE === 'playlist' && !!window.CURRENT_BROWSE_PATH;
+
+        if (!path && !inPlaylist) {
+            alert('재생 중인 곡도 없고 플레이리스트 컨텍스트도 없어요.\n곡을 재생한 뒤 다시 시도해주세요.');
+            return;
+        }
+
+        var opts = [];
+        if (path) opts.push({ id: 'song',           label: '🎵 이 곡만' });
+        if (inPlaylist) opts.push({ id: 'playlist', label: '📜 플레이리스트 전체' });
+
+        selectedWhat = opts[0].id;
+
+        var whatWrap = document.getElementById('share-what-options');
+        whatWrap.innerHTML = opts.map(function(o){
+            var sel = o.id === selectedWhat;
+            return '<label class="share-what-opt" data-what="' + o.id + '" style="display:flex; align-items:center; gap:8px; padding:10px; ' +
+                   'background:' + (sel ? 'rgba(42,157,143,0.15)' : 'transparent') + '; ' +
+                   'border:1px solid ' + (sel ? '#2a9d8f' : '#333') + '; ' +
+                   'border-radius:8px; margin-bottom:6px; cursor:pointer;">' +
+                   '<input type="radio" name="share-what" value="' + o.id + '"' + (sel ? ' checked' : '') + ' style="margin:0;">' +
+                   '<span style="font-size:14px;">' + o.label + '</span></label>';
+        }).join('');
+
+        whatWrap.querySelectorAll('.share-what-opt').forEach(function(lbl){
+            lbl.addEventListener('click', function(){
+                selectedWhat = lbl.getAttribute('data-what');
+                whatWrap.querySelectorAll('.share-what-opt').forEach(function(l){
+                    var isSel = l.getAttribute('data-what') === selectedWhat;
+                    l.style.background  = isSel ? 'rgba(42,157,143,0.15)' : 'transparent';
+                    l.style.borderColor = isSel ? '#2a9d8f' : '#333';
+                    var r = l.querySelector('input'); if (r) r.checked = isSel;
+                });
+            });
+        });
+
+        var howGrid = document.getElementById('share-how-grid');
+        var buttons = [];
+        var hasNative = !!navigator.share;
+        if (hasNative) buttons.push({ id:'native', label:'📤 공유하기',  bg:'#2a9d8f', color:'#fff' });
+        buttons.push({ id:'copy',  label:'📋 링크 복사', bg:'#264653', color:'#fff' });
+        buttons.push({ id:'email', label:'✉️ 이메일',    bg:'#264653', color:'#fff' });
+        if (typeof Kakao !== 'undefined' && Kakao.isInitialized && Kakao.isInitialized()) {
+            buttons.push({ id:'kakao', label:'💛 카카오톡', bg:'#fee500', color:'#000' });
+        }
+
+        howGrid.innerHTML = buttons.map(function(b){
+            return '<button onclick="doShare(\'' + b.id + '\')" style="padding:12px; background:' + b.bg +
+                   '; color:' + b.color + '; border:none; border-radius:8px; font-size:13px; cursor:pointer; font-weight:600;">' +
+                   b.label + '</button>';
+        }).join('');
+
+        document.getElementById('share-modal').style.display = 'flex';
+    };
+
+    window.closeShareMenu = function() {
+        document.getElementById('share-modal').style.display = 'none';
+    };
+
+    function encodeOnce(p) {
+        try { return encodeURIComponent(decodeURIComponent(p)); }
+        catch (e) { return p; }
+    }
+
+    function buildShareInfo(url) {
+        var trackTitle = (document.getElementById('track-title').innerText || '').replace(/^▶\s*/, '').trim() || '쥬크박스';
+        var listName   = (window.CURRENT_BROWSE_PATH ? decodeURIComponent(window.CURRENT_BROWSE_PATH).split(/[\\/]/).pop() : '').replace(/\.m3u8?$/i, '');
+        var title;
+        if (selectedWhat === 'playlist') title = '📜 ' + (listName || '플레이리스트');
+        else title = '🎵 ' + trackTitle;
+        return { title: title, text: title + '\n' + url };
+    }
+
+    /**
+     * 공유 URL 생성 (async — 단일 곡일 땐 서버에 .m3u8 생성 요청).
+     * 모든 시나리오에서 결과는 평범한 /browse?path=...&mode=playlist&autoplay=1 형태.
+     */
+    async function buildShareUrl() {
+        var path     = (typeof currentPath !== 'undefined' && currentPath) ? currentPath : '';
+        var listPath = window.CURRENT_BROWSE_PATH || '';
+
+        if (selectedWhat === 'song') {
+            // 단일 곡 → ~공유 폴더에 .m3u8 생성 요청
+            var decodedSong;
+            try { decodedSong = decodeURIComponent(path); } catch (e) { decodedSong = path; }
+            var r = await fetch('/api/create_share_playlist', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ song_path: decodedSong })
+            });
+            var d = await r.json();
+            if (!r.ok || !d.playlist_path) throw new Error(d.error || '공유 플레이리스트 생성 실패');
+            return location.origin + '/browse?path=' + d.playlist_path + '&mode=playlist&autoplay=1';
+
+        } else if (selectedWhat === 'playlist') {
+            return location.origin + '/browse?path=' + encodeOnce(listPath) + '&mode=playlist&autoplay=1';
+        }
+        return location.origin;
+    }
+
+    window.doShare = async function(method) {
+        var url, info;
+        try {
+            url  = await buildShareUrl();
+            info = buildShareInfo(url);
+        } catch (e) {
+            alert((e && e.message) ? e.message : '공유 링크 생성 실패');
+            return;
+        }
+
+        if (method === 'native') {
+            try {
+                await navigator.share({ title: info.title, text: info.text, url: url });
+                closeShareMenu();
+            } catch (e) { /* 취소는 무시 */ }
+
+        } else if (method === 'copy') {
+            try {
+                await navigator.clipboard.writeText(url);
+                closeShareMenu();
+                showShareToast('링크가 복사되었어요');
+            } catch (e) {
+                prompt('공유 링크 (Ctrl+C로 복사):', url);
+                closeShareMenu();
+            }
+
+        } else if (method === 'email') {
+            var subject = encodeURIComponent(info.title);
+            var body    = encodeURIComponent(info.text + '\n\n--\n쥬크박스에서 보냄');
+            // Gmail 웹 작성창을 새 탭으로. 다른 메일 서비스 쓰면 이 한 줄만 교체:
+            //   네이버:  'https://mail.naver.com/write?subject=' + subject + '&body=' + body
+            //   Outlook: 'https://outlook.live.com/owa/?path=/mail/action/compose&subject=' + subject + '&body=' + body
+            //   기본앱:  'mailto:?subject=' + subject + '&body=' + body
+            var emailUrl = 'https://mail.google.com/mail/?view=cm&fs=1&su=' + subject + '&body=' + body;
+            window.open(emailUrl, '_blank', 'noopener,noreferrer');
+            closeShareMenu();
+
+        } else if (method === 'kakao') {
+            try {
+                Kakao.Share.sendDefault({
+                    objectType: 'feed',
+                    content: {
+                        title: info.title,
+                        description: '쥬크박스에서 공유된 음악',
+                        imageUrl: location.origin + '/static/share-thumb.png',
+                        link: { mobileWebUrl: url, webUrl: url }
+                    }
+                });
+                closeShareMenu();
+            } catch (e) {
+                alert('카카오톡 공유 실패: ' + (e && e.message ? e.message : e));
+            }
+        }
+    };
+
+    function showShareToast(msg) {
+        var t = document.createElement('div');
+        t.textContent = msg;
+        t.style.cssText = 'position:fixed; bottom:30%; left:50%; transform:translateX(-50%); background:#222; color:#fff; padding:12px 20px; border-radius:24px; font-size:14px; z-index:99999; box-shadow:0 4px 20px rgba(0,0,0,0.5);';
+        document.body.appendChild(t);
+        setTimeout(function(){
+            t.style.opacity = '0'; t.style.transition = 'opacity 0.3s';
+            setTimeout(function(){ t.remove(); }, 300);
+        }, 1800);
+    }
+
+    // ===== 공유 링크 수신: ?autoplay=1 자동 재생 처리 =====
+    // (어떤 페이지든 URL에 ?autoplay=1이 있으면 곡 목록 로드 후 자동 재생 시작.
+    //  ?start_song=<인코딩된 경로> 가 있으면 그 곡부터 재생, 없으면 첫 곡부터.)
+    (function(){
+        var params = new URLSearchParams(location.search);
+        if (params.get('autoplay') !== '1') return;
+
+        var startSongRaw = params.get('start_song') || '';
+        var startSongDecoded = '';
+        try { startSongDecoded = decodeURIComponent(startSongRaw).toLowerCase(); } catch (e) {}
+
+        var triggered = false;
+        function findStartIdx() {
+            if (!startSongDecoded || typeof songList === 'undefined') return 0;
+            for (var i = 0; i < songList.length; i++) {
+                try {
+                    if (decodeURIComponent(songList[i].path || '').toLowerCase() === startSongDecoded) return i;
+                } catch (e) {}
+            }
+            return 0;
+        }
+
+        function doAutoplay() {
+            if (triggered) return;
+            if (typeof playSong !== 'function' || typeof songList === 'undefined' || !songList.length) return;
+            triggered = true;
+            playSong(findStartIdx());
+
+            // 단일 곡 공유 링크: 가사 보기 자동 확대 (플레이리스트는 그대로 리스트 뷰)
+            if (songList.length === 1
+                && typeof toggleViewMode === 'function'
+                && typeof isLyricsExpanded !== 'undefined'
+                && !isLyricsExpanded) {
+                setTimeout(toggleViewMode, 200);
+            }
+
+            // 자동재생 차단 시 탭하여 재생 오버레이
+            setTimeout(function(){
+                var audio = document.getElementById('audio-player');
+                if (audio && audio.paused && !audio.ended) showAutoPlayTap();
+            }, 700);
+        }
+
+        function showAutoPlayTap() {
+            if (document.getElementById('autoplay-tap-overlay')) return;
+            var nameEl = document.querySelector('.song-item.playing .title') || document.getElementById('track-title');
+            var name = (nameEl ? nameEl.innerText : '').replace(/^▶\s*/, '').trim();
+            var o = document.createElement('div');
+            o.id = 'autoplay-tap-overlay';
+            o.style.cssText = 'position:fixed;inset:0;background:rgba(10,10,20,0.92);z-index:99999;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;padding:24px;';
+            o.innerHTML =
+                '<div style="font-size:11px;letter-spacing:0.2em;color:#8b87b5;margin-bottom:20px;text-transform:uppercase;">🎵 공유받은 곡</div>' +
+                '<div style="font-size:22px;font-weight:700;color:#fff;margin-bottom:8px;text-align:center;word-break:keep-all;max-width:360px;">' + name + '</div>' +
+                '<button type="button" style="margin-top:32px;width:96px;height:96px;border-radius:50%;border:none;background:#fff;color:#1e1b4b;font-size:36px;cursor:pointer;padding-left:6px;box-shadow:0 8px 32px rgba(255,255,255,0.15);">\u25B6</button>' +
+                '<div style="color:#6b6890;font-size:13px;margin-top:18px;">탭하여 재생</div>';
+            o.addEventListener('click', function(){
+                var audio = document.getElementById('audio-player');
+                if (audio) audio.play().catch(function(){});
+                o.remove();
+            });
+            document.body.appendChild(o);
+        }
+
+        // 곡 목록은 비동기로 로드되므로 'songsLoaded' 이벤트를 기다림.
+        // 이미 로드된 상태면 바로 실행.
+        if (typeof songList !== 'undefined' && songList.length) {
+            setTimeout(doAutoplay, 50);
+        } else {
+            window.addEventListener('songsLoaded', function(){ setTimeout(doAutoplay, 50); }, { once: true });
+            // 안전망: 10초 후에도 로드 안 되면 한 번 더 시도
+            setTimeout(doAutoplay, 10000);
+        }
+    })();
+
+    // 모달 배경 클릭 시 닫기
+    function attachBackdropCloser() {
+        var modal = document.getElementById('share-modal');
+        if (!modal) return;
+        modal.addEventListener('click', function(e){ if (e.target === modal) closeShareMenu(); });
+    }
+    if (document.readyState === 'loading')
+        document.addEventListener('DOMContentLoaded', attachBackdropCloser);
+    else
+        attachBackdropCloser();
+})();
+</script>
+
+<!-- ===== (선택) 카카오톡 공유 활성화 =====
+1. https://developers.kakao.com 에서 애플리케이션 생성
+2. 플랫폼 > Web > 사이트 도메인에 https://your-jukebox-domain.com 등록
+3. JavaScript 키 복사 후 아래 두 스크립트 주석 해제 + 키 삽입
+
+<script src="https://t1.kakaocdn.net/kakao_js_sdk/2.7.1/kakao.min.js"
+        integrity="sha384-TiCUE00h649CAMonG018J2ujOgDKW/kVWlChEuu4jK2vxfAAD0eZxzCKakxg55G4"
+        crossorigin="anonymous"></script>
+<script>
+    if (typeof Kakao !== 'undefined' && !Kakao.isInitialized()) {
+        Kakao.init('YOUR_KAKAO_JS_KEY');
+    }
+</script>
+-->
+</body>
+</html>

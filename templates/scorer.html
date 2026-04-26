@@ -1,0 +1,1512 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Vocal Studio · Pitch Scorer</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
+    <style>
+        :root {
+            --bg:       #1c1f2b;
+            --panel:    #252a3a;
+            --card:     #2e3448;
+            --hover:    #383f58;
+            --border:   #454e6e;
+            --c-mr:     #64d8f8;
+            --c-mic:    #ff7eb3;
+            --c-ok:     #7effc4;
+            --c-err:    #ff4444;
+            --c-mark:   #ffe066;
+            --t-hi:     #ffffff;
+            --t-mid:    #b0bcd8;
+            --t-low:    #8890aa;
+            --plot-bg:  #151929;
+            --btn-play: #c8f5e4;
+            --btn-rec:  #ffd6d6;
+            --btn-save: #cce4ff;
+            --btn-vocal:#e8d8ff;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--t-hi);
+            font-family: "Malgun Gothic", "맑은 고딕", sans-serif;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+        .header {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 10px 18px;
+            background: var(--panel);
+            border-bottom: 1px solid var(--border);
+        }
+        .header h1 {
+            margin: 0;
+            font-size: 1.1rem;
+            color: var(--c-mr);
+            font-weight: bold;
+        }
+        .btn {
+            padding: 6px 12px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            background: var(--card);
+            color: var(--t-hi);
+        }
+        .btn:hover { background: var(--hover); }
+        .btn-play { background: var(--btn-play); color: #1a1f35; }
+        .btn-play.btn-playing { background: #ff6b6b; color: #fff; }
+        .btn-rec  { background: var(--btn-rec);  color: #1a1f35; }
+        .btn-save { background: var(--btn-save); color: #002244; }
+        .btn-vocal{ background: var(--btn-vocal); color: #2a1a40; }
+        .file-name {
+            flex: 1;
+            color: var(--t-mid);
+            font-size: 0.9rem;
+            padding-left: 12px;
+        }
+        .status {
+            color: var(--c-ok);
+            font-weight: bold;
+            font-size: 0.95rem;
+        }
+        .main {
+            flex: 1;
+            display: flex;
+            gap: 8px;
+            padding: 8px 10px;
+            min-height: 0;
+            align-items: center;
+        }
+        .graph-wrap {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            max-width: 100%;
+            overflow: visible;
+        }
+        .graph-ctrl {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 4px 10px;
+            background: var(--panel);
+            margin-bottom: 2px;
+        }
+        .graph-ctrl label { color: var(--t-mid); font-size: 0.85rem; }
+        .graph-ctrl .btn { padding: 4px 8px; font-size: 0.85rem; }
+        .chart-container {
+            flex: 1 1 auto;
+            height: 500px;
+            min-height: 500px;
+            min-width: 0;
+            background: var(--plot-bg);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 6px;
+        }
+        .side {
+            width: 280px;
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .side h3 { margin: 0 0 6px 0; font-size: 0.9rem; color: var(--t-mid); }
+        .side .time-display { font-size: 1.4rem; font-weight: bold; color: var(--c-mr); font-family: Consolas, monospace; }
+        .side .score-display { font-size: 2rem; font-weight: bold; color: var(--c-ok); font-family: Consolas, monospace; }
+        .side .detail { font-size: 0.8rem; color: var(--t-mid); line-height: 1.5; }
+        .side .hint { font-size: 0.8rem; color: var(--t-low); line-height: 1.6; white-space: pre-wrap; }
+        .progress-bar {
+            height: 8px;
+            background: var(--card);
+            border-radius: 4px;
+            overflow: hidden;
+        }
+        .progress-bar .fill { height: 100%; background: var(--c-ok); border-radius: 4px; transition: width 0.2s; }
+        .bottom-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 8px 16px;
+            margin-top: 4px;
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+        }
+        .bottom-bar .left { display: flex; gap: 8px; }
+        input[type="file"] { display: none; }
+        #recIndicator { display: none; color: var(--c-err); font-weight: bold; }
+        .recording #recIndicator { display: inline; }
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,0.6);
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+        }
+        .modal-overlay.show { display: flex; }
+        .modal {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 24px;
+            width: 420px;
+        }
+        .modal h3 { margin: 0 0 12px 0; color: var(--c-mr); }
+        .modal input[type="text"] {
+            width: 100%;
+            padding: 10px;
+            margin-bottom: 12px;
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            color: var(--t-hi);
+            font-size: 0.95rem;
+        }
+        .modal .modal-msg { font-size: 0.9rem; color: var(--t-mid); margin-bottom: 12px; min-height: 1.2em; }
+        .modal .modal-btns { display: flex; gap: 8px; justify-content: flex-end; }
+        .sep-status { font-size: 0.85rem; color: var(--t-low); margin-left: 10px; }
+        .sep-status.done { color: var(--c-ok); }
+        .vol-bar {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 10px;
+            background: var(--panel);
+            margin-bottom: 2px;
+            flex-wrap: wrap;
+            min-height: 36px;
+            overflow: visible;
+        }
+        .vol-bar label { color: var(--t-mid); font-size: 0.85rem; min-width: 3.5em; }
+        .vol-bar select {
+            background: var(--card);
+            color: var(--t-hi);
+            border: 1px solid var(--border);
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.85rem;
+            max-width: 180px;
+        }
+        .vol-bar input[type="range"] {
+            width: 100px;
+            height: 6px;
+            accent-color: var(--c-mic);
+            vertical-align: middle;
+        }
+        .vol-bar input[type="range"].vol-music { accent-color: var(--c-mark); }
+        .vol-bar .vol-val { font-size: 0.85rem; color: var(--t-hi); min-width: 2.5em; font-family: Consolas, monospace; }
+        .vol-bar .vol-sep { width: 1px; height: 14px; background: var(--border); margin: 0 6px; }
+        .vol-bar .chk-label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--t-mid); white-space: nowrap; cursor: pointer; }
+        .chart-wrap { position: relative; flex: 0 0 auto; min-width: 0; display: flex; align-items: stretch; gap: 0; }
+        .chart-wrap canvas { display: block; }
+        .input-level-bar {
+            width: 20px;
+            min-width: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 8px 0;
+            background: var(--card);
+            border-radius: 4px;
+            margin: 0 4px;
+        }
+        .input-level-bar .input-level-label { font-size: 12px; margin-bottom: 4px; }
+        .input-level-bar .input-level-track {
+            flex: 1;
+            width: 10px;
+            min-height: 120px;
+            background: var(--panel);
+            border-radius: 5px;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column-reverse;
+        }
+        .input-level-bar .input-level-fill {
+            width: 100%;
+            height: 0%;
+            min-height: 2px;
+            transition: height 0.05s ease-out;
+        }
+        .input-level-bar.left .input-level-fill { background: linear-gradient(to top, #4a9, #7effc4); }
+        .input-level-bar.right .input-level-fill { background: linear-gradient(to top, #64d8f8, #aaf); }
+        .section-overlay { position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; }
+        .section-line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--c-mark); opacity: 0.9; }
+        .section-span { position: absolute; top: 0; bottom: 0; background: var(--c-mark); opacity: 0.1; }
+        .take-list { flex: 1; overflow-y: auto; min-height: 0; }
+        .take-seg { background: var(--card); border: 1px solid var(--border); border-radius: 4px; margin-bottom: 6px; padding: 6px; }
+        .take-seg-title { font-size: 0.85rem; color: var(--t-hi); margin-bottom: 4px; }
+        .take-row { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--t-mid); padding: 2px 0; }
+        .take-row input[type="radio"] { accent-color: var(--btn-vocal); }
+        .take-row .btn { padding: 2px 6px; font-size: 0.75rem; }
+        .btn-mark { background: var(--c-mark); color: #1a1a00; }
+    </style>
+</head>
+<body>
+    <header class="header">
+        <h1>◈ VOCAL STUDIO</h1>
+        <label class="btn btn-vocal" for="fileInput">📂 파일 열기</label>
+        <input type="file" id="fileInput" accept="audio/*">
+        <button type="button" class="btn btn-vocal" id="btnYoutube" {% if not yt_dlp_ok %}disabled title="pip install yt-dlp"{% endif %}>📺 유튜브{% if not yt_dlp_ok %} (미설치){% endif %}</button>
+        <span class="file-name" id="fileLabel">파일을 불러오세요</span>
+        <span class="status" id="statusLabel">● Ready</span>
+    </header>
+
+    <div class="modal-overlay" id="ytModal">
+        <div class="modal">
+            <h3>📺 유튜브에서 불러오기</h3>
+            <p style="color:var(--t-mid);font-size:0.9rem;margin:0 0 10px 0;">유튜브 영상 URL을 붙여넣으세요</p>
+            <input type="text" id="ytUrl" placeholder="https://www.youtube.com/watch?v=...">
+            <div class="modal-msg" id="ytMsg"></div>
+            <div class="modal-btns">
+                <button type="button" class="btn" id="ytCancel">취소</button>
+                <button type="button" class="btn btn-vocal" id="ytDownload">▶ 다운로드</button>
+            </div>
+        </div>
+    </div>
+
+    <main class="main">
+        <div class="graph-wrap">
+            <div class="graph-ctrl">
+                <label>확대/축소</label>
+                <button type="button" class="btn" id="zoomIn">+</button>
+                <button type="button" class="btn" id="zoomOut">−</button>
+                <button type="button" class="btn" id="zoomReset">전체보기</button>
+                <span style="width:1px;height:16px;background:var(--border);margin:0 10px;"></span>
+                <label>재생 모드</label>
+                <button type="button" class="btn btn-vocal" id="btnModeFull">🎵 보컬+반주</button>
+                <button type="button" class="btn" id="btnModeInstr">🎸 반주만</button>
+                <button type="button" class="btn" id="btnModeVocal">🎤 보컬만</button>
+                <span class="sep-status" id="sepStatus"></span>
+            </div>
+            <div class="vol-bar">
+                <label>🎤 마이크</label>
+                <select id="micDevice" title="녹음에 사용할 마이크. 목록이 비면 [새로고침] 클릭 후 마이크 허용하세요.">
+                    <option value="">기본</option>
+                </select>
+                <button type="button" class="btn" id="micRefresh" title="마이크 목록 불러오기">새로고침</button>
+                <span class="vol-sep"></span>
+                <label>🎤 출력</label>
+                <input type="range" id="volMic" min="0" max="100" value="100" class="vol-mic">
+                <span id="volMicVal" class="vol-val">100</span>
+                <span class="vol-sep"></span>
+                <label>🎵 출력</label>
+                <input type="range" id="volMusic" min="0" max="100" value="100" class="vol-music">
+                <span id="volMusicVal" class="vol-val">100</span>
+                <span class="vol-sep"></span>
+                <label>🎤🎵 입력믹스</label>
+                <input type="range" id="inputMix" min="-5" max="5" value="0" step="1" title="왼쪽: 마이크 강조 / 오른쪽: 음원 강조">
+                <span id="inputMixVal" class="vol-val">5:5</span>
+                <span class="vol-sep"></span>
+                <label class="chk-label" title="체크 시 테이크를 L=마이크, R=반주 스테레오로 저장. 해제 시 마이크만 모노로 저장(잡음 없음).">
+                    <input type="checkbox" id="chkSaveStereo" value="1"> 저장 시 반주 포함 (L/R 스테레오)
+                </label>
+            </div>
+            <div class="chart-wrap">
+            <div class="input-level-bar left" id="inputLevelMic" title="마이크 입력량">
+                <div class="input-level-label">🎤</div>
+                <div class="input-level-track"><div class="input-level-fill" id="inputLevelMicFill"></div></div>
+            </div>
+            <div class="chart-container" style="position:relative;">
+                <canvas id="pitchChart"></canvas>
+                <div class="section-overlay" id="sectionOverlay" style="display:none;">
+                    <div class="section-line" id="sectionLine1"></div>
+                    <div class="section-span" id="sectionSpan"></div>
+                    <div class="section-line" id="sectionLine2"></div>
+                </div>
+            </div>
+            <div class="input-level-bar right" id="inputLevelMusic" title="음원 입력량">
+                <div class="input-level-label">🎵</div>
+                <div class="input-level-track"><div class="input-level-fill" id="inputLevelMusicFill"></div></div>
+            </div>
+        </div>
+            <footer class="bottom-bar">
+                <div class="left">
+                    <button type="button" class="btn btn-play" id="btnPlay" disabled>▶ 재생</button>
+                    <button type="button" class="btn btn-rec" id="btnRec" disabled>● 녹음</button>
+                    <button type="button" class="btn btn-mark" id="btnMark" disabled>✂ 구간</button>
+                    <button type="button" class="btn" id="btnClear" disabled>✕ 해제</button>
+                    <button type="button" class="btn" id="btnScore" disabled>🎯 채점</button>
+                    <span id="recIndicator">● REC</span>
+                </div>
+                <button type="button" class="btn btn-save" id="btnSave" disabled>💾 저장</button>
+            </footer>
+        </div>
+        <aside class="side">
+            <div>
+                <h3>구간 정보</h3>
+                <div id="secLabel" class="detail">전체 모드</div>
+            </div>
+            <div>
+                <h3>현재 위치</h3>
+                <div id="timeLabel" class="time-display">0.00 s</div>
+            </div>
+            <div>
+                <h3>채점 결과</h3>
+                <div><span id="scoreLabel" class="score-display">—</span> 점</div>
+                <div class="progress-bar"><div id="scoreBar" class="fill" style="width:0%"></div></div>
+                <div id="detailLabel" class="detail" style="margin-top:4px;"></div>
+                <div id="scoreBasisLabel" class="detail" style="margin-top:4px;color:var(--t-low);font-size:0.8rem;">채점 기준: 음원 전체 피치</div>
+            </div>
+            <div style="flex:1; display:flex; flex-direction:column; min-height:0;">
+                <h3>🎙 테이크 목록</h3>
+                <div class="take-list" id="takeList"></div>
+                <button type="button" class="btn btn-vocal" id="btnMerge" style="margin-top:6px; align-self:flex-start;" disabled>🎵 완성본</button>
+            </div>
+            <div>
+                <h3>💡 안내</h3>
+                <div class="hint">[구간] → 차트 클릭: 시작점 → 클릭: 끝점. 구간 안 우클릭: 해제.
+재생/녹음은 구간 지정 시 해당 구간만. 녹음 후 [채점]으로 점수 확인.
+구간 녹음 중: 약 0.5초마다 마이크 피치·채점 오류가 실시간으로 차트에 표시됩니다 (박자 단위에 가깝게).
+채점 후 차트: 빨간 영역=음정 오류, 주황 영역=묵음(박자) 오류. 노란 세로선=현재 재생 위치.</div>
+            </div>
+        </aside>
+    </main>
+
+    <audio id="audioEl" style="display:none;"></audio>
+
+    <script>
+(function() {
+    // 녹음/재생 테스트 시 true → 보컬 분리 생략. 채점 테스트 시 false로 바꾸고 리프레시.
+    var SKIP_VOCAL_SEP_FOR_TEST = false;
+
+    const fileInput = document.getElementById('fileInput');
+    const fileLabel = document.getElementById('fileLabel');
+    const statusLabel = document.getElementById('statusLabel');
+    const timeLabel = document.getElementById('timeLabel');
+    const scoreLabel = document.getElementById('scoreLabel');
+    const scoreBar = document.getElementById('scoreBar');
+    const detailLabel = document.getElementById('detailLabel');
+    const secLabel = document.getElementById('secLabel');
+    const btnPlay = document.getElementById('btnPlay');
+    const btnRec = document.getElementById('btnRec');
+    const btnScore = document.getElementById('btnScore');
+    const btnSave = document.getElementById('btnSave');
+    const recIndicator = document.getElementById('recIndicator');
+    const audioEl = document.getElementById('audioEl');
+    const zoomIn = document.getElementById('zoomIn');
+    const zoomOut = document.getElementById('zoomOut');
+    const zoomReset = document.getElementById('zoomReset');
+    const ytModal = document.getElementById('ytModal');
+    const ytUrl = document.getElementById('ytUrl');
+    const ytMsg = document.getElementById('ytMsg');
+    const ytCancel = document.getElementById('ytCancel');
+    const ytDownload = document.getElementById('ytDownload');
+    const btnModeFull = document.getElementById('btnModeFull');
+    const btnModeInstr = document.getElementById('btnModeInstr');
+    const btnModeVocal = document.getElementById('btnModeVocal');
+    const sepStatus = document.getElementById('sepStatus');
+    const scoreBasisLabel = document.getElementById('scoreBasisLabel');
+    const btnMark = document.getElementById('btnMark');
+    const btnClear = document.getElementById('btnClear');
+    const takeList = document.getElementById('takeList');
+    const btnMerge = document.getElementById('btnMerge');
+    const sectionOverlay = document.getElementById('sectionOverlay');
+    const sectionLine1 = document.getElementById('sectionLine1');
+    const sectionLine2 = document.getElementById('sectionLine2');
+    const sectionSpan = document.getElementById('sectionSpan');
+    const inputLevelMicFill = document.getElementById('inputLevelMicFill');
+    const inputLevelMusicFill = document.getElementById('inputLevelMusicFill');
+    const volMicEl = document.getElementById('volMic');
+    const volMusicEl = document.getElementById('volMusic');
+    const inputMixEl = document.getElementById('inputMix');
+    const volMicVal = document.getElementById('volMicVal');
+    const volMusicVal = document.getElementById('volMusicVal');
+    const inputMixVal = document.getElementById('inputMixVal');
+    const micDevice = document.getElementById('micDevice');
+
+    async function ensureMicDevicesPopulated() {
+        try {
+            var savedId = micDevice.value || '';
+            var s = await navigator.mediaDevices.getUserMedia({ audio: true });
+            var devs = await navigator.mediaDevices.enumerateDevices();
+            s.getTracks().forEach(function(t) { t.stop(); });
+            var inputs = devs.filter(function(d) { return d.kind === 'audioinput'; });
+            micDevice.innerHTML = '';
+            var opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = '기본';
+            micDevice.appendChild(opt);
+            inputs.forEach(function(d) {
+                var o = document.createElement('option');
+                o.value = d.deviceId;
+                o.textContent = d.label || ('입력 ' + (micDevice.options.length));
+                micDevice.appendChild(o);
+            });
+            if (savedId) {
+                for (var i = 0; i < micDevice.options.length; i++) {
+                    if (micDevice.options[i].value === savedId) {
+                        micDevice.selectedIndex = i;
+                        break;
+                    }
+                }
+            }
+        } catch (e) {
+            console.warn('마이크 목록 가져오기 실패:', e);
+        }
+    }
+
+    micDevice.addEventListener('focus', function() { ensureMicDevicesPopulated(); });
+    var micRefreshBtn = document.getElementById('micRefresh');
+    if (micRefreshBtn) micRefreshBtn.addEventListener('click', function() {
+        ensureMicDevicesPopulated().then(function() {
+            if (micDevice.options.length > 1) setStatus('마이크 목록 새로고침됨', 'var(--t-mid)');
+        });
+    });
+
+    let state = {
+        fileId: null,
+        filename: null,
+        duration: 0,
+        times: [],
+        musicPitch: [],
+        micPitch: [],
+        segments: [],
+        chart: null,
+        stream: null,
+        recorder: null,
+        recChunks: [],
+        isPlaying: false,
+        isRecording: false,
+        xMin: 0,
+        xMax: 60,
+        playMode: 'full',
+        sepDone: false,
+        sepPollTimer: null,
+        markStart: null,
+        markEnd: null,
+        sectionDone: false,
+        markingStep: 0,
+        guideX: null,
+        currentTime: null,
+        playbackStart: 0,
+        pitchErrorSpans: [],
+        silenceErrorSpans: [],
+        realtimeTimes: [],
+        realtimeMicPitch: [],
+        realtimePitchErrorSpans: [],
+        realtimeSilenceErrorSpans: [],
+        realtimeChunkIndex: 0,
+        recChunkQueue: [],
+        chunkQueueProcessing: false,
+        recordChunkAbort: false,
+        volMic: 100,
+        volMusic: 100,
+        inputMix: 0,
+        playingTake: false
+    };
+
+    function applyVolume() {
+        if (state.playingTake) audioEl.volume = state.volMic / 100;
+        else audioEl.volume = state.volMusic / 100;
+    }
+    function mixToRatio(v) {
+        var mic = Math.round(50 - v * 10);
+        var mus = 100 - mic;
+        return Math.round(mic / 10) + ':' + Math.round(mus / 10);
+    }
+
+    if (volMicEl) {
+        volMicEl.addEventListener('input', function() {
+            state.volMic = parseInt(volMicEl.value, 10);
+            volMicVal.textContent = state.volMic;
+            applyVolume();
+        });
+    }
+    if (volMusicEl) {
+        volMusicEl.addEventListener('input', function() {
+            state.volMusic = parseInt(volMusicEl.value, 10);
+            volMusicVal.textContent = state.volMusic;
+            applyVolume();
+        });
+    }
+    if (inputMixEl) {
+        inputMixEl.addEventListener('input', function() {
+            state.inputMix = parseInt(inputMixEl.value, 10);
+            inputMixVal.textContent = mixToRatio(state.inputMix);
+        });
+    }
+
+    function setStatus(text, color) {
+        statusLabel.textContent = text;
+        statusLabel.style.color = color || '#7effc4';
+    }
+
+    function updateButtons() {
+        const hasFile = !!state.fileId;
+        btnPlay.disabled = !hasFile;
+        btnRec.disabled = !hasFile;
+        btnScore.disabled = !hasFile;
+        btnSave.disabled = !hasFile;
+        btnMark.disabled = !hasFile;
+        btnClear.disabled = !hasFile || !state.sectionDone;
+        btnPlay.textContent = (state.sectionDone ? '▶ 구간재생' : '▶ 재생');
+        btnRec.textContent = (state.sectionDone ? '● 구간녹음' : '● 녹음');
+        btnMerge.disabled = !state.segments || state.segments.length === 0;
+    }
+
+    function updateSectionOverlay() {
+        if (!state.sectionDone || state.markStart == null || state.markEnd == null) {
+            sectionOverlay.style.display = 'none';
+            return;
+        }
+        sectionOverlay.style.display = 'block';
+        const dur = state.xMax - state.xMin || 1;
+        sectionLine1.style.left = ((state.markStart - state.xMin) / dur) * 100 + '%';
+        sectionLine2.style.left = ((state.markEnd - state.xMin) / dur) * 100 + '%';
+        sectionSpan.style.left = ((state.markStart - state.xMin) / dur) * 100 + '%';
+        sectionSpan.style.width = ((state.markEnd - state.markStart) / dur) * 100 + '%';
+    }
+
+    function refreshTakeList() {
+        takeList.innerHTML = '';
+        (state.segments || []).forEach(function(seg, segIdx) {
+            const segEl = document.createElement('div');
+            segEl.className = 'take-seg';
+            const dur = (seg.end - seg.start).toFixed(1);
+            segEl.innerHTML = '<div class="take-seg-title">▸ ' + seg.start.toFixed(1) + 's ~ ' + seg.end.toFixed(1) + 's (' + dur + 's)' + (seg.label ? ' [' + seg.label + ']' : '') + '</div>';
+            seg.takes.forEach(function(tk, tkIdx) {
+                const row = document.createElement('div');
+                row.className = 'take-row';
+                const scoreStr = tk.score != null ? tk.score + '점' : '—';
+                const radio = document.createElement('input');
+                radio.type = 'radio';
+                radio.name = 'seg' + segIdx;
+                radio.checked = !!tk.selected;
+                radio.onchange = function() { selectTake(segIdx, tkIdx); };
+                row.appendChild(radio);
+                row.appendChild(document.createTextNode(' Take ' + tk.take_num + '  ' + tk.recorded_at + '  ' + scoreStr + ' '));
+                const playBtn = document.createElement('button');
+                playBtn.type = 'button';
+                playBtn.className = 'btn';
+                var isThisTakePlaying = state.playingTake && state.playingTake.segIdx === segIdx && state.playingTake.tkIdx === tkIdx;
+                playBtn.textContent = isThisTakePlaying ? '⏹' : '▶';
+                playBtn.title = isThisTakePlaying ? '정지' : '재생';
+                playBtn.onclick = function() {
+                    if (state.isPlaying && state.playingTake && state.playingTake.segIdx === segIdx && state.playingTake.tkIdx === tkIdx) stopPlayback();
+                    else playTake(segIdx, tkIdx);
+                };
+                row.appendChild(playBtn);
+                const saveBtn = document.createElement('button');
+                saveBtn.type = 'button';
+                saveBtn.className = 'btn';
+                saveBtn.textContent = '💾';
+                saveBtn.onclick = function() { window.open('api/save_take/' + state.fileId + '/' + segIdx + '/' + tkIdx, '_blank'); };
+                row.appendChild(saveBtn);
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'btn';
+                delBtn.textContent = '🗑';
+                delBtn.onclick = function() { deleteTake(segIdx, tkIdx); };
+                row.appendChild(delBtn);
+                segEl.appendChild(row);
+            });
+            takeList.appendChild(segEl);
+        });
+    }
+
+    async function selectTake(segIdx, tkIdx) {
+        if (!state.fileId) return;
+        try {
+            const r = await fetch('api/select_take', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_id: state.fileId, seg_idx: segIdx, tk_idx: tkIdx }) });
+            const data = await r.json();
+            if (data.mic_pitch) state.micPitch = data.mic_pitch;
+            updateChart();
+            refreshTakeList();
+        } catch (e) {}
+    }
+    var takePlayTimeoutId = null;
+    function playTake(segIdx, tkIdx) {
+        if (!state.fileId) return;
+        var seg = (state.segments || [])[segIdx];
+        if (!seg) return;
+        if (takePlayTimeoutId) clearTimeout(takePlayTimeoutId);
+        state.playbackStart = seg.start;
+        state.playingTake = { segIdx: segIdx, tkIdx: tkIdx };
+        state.isPlaying = true;
+        applyVolume();
+        btnPlay.textContent = '⏹ 정지';
+        btnPlay.classList.add('btn-playing');
+        setStatus('▶ 테이크 재생 중', '#7effc4');
+        audioEl.src = 'api/play_take/' + state.fileId + '/' + segIdx + '/' + tkIdx + '?t=' + Date.now();
+        audioEl.play().catch(function() {});
+        refreshTakeList();
+        updateButtons();
+        var dur = (seg.end - seg.start) * 1000 + 800;
+        takePlayTimeoutId = setTimeout(function() {
+            takePlayTimeoutId = null;
+            if (state.playingTake) stopPlayback();
+        }, dur);
+    }
+    async function deleteTake(segIdx, tkIdx) {
+        if (!state.fileId || !confirm('이 테이크를 삭제할까요?')) return;
+        try {
+            const r = await fetch('api/delete_take', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_id: state.fileId, seg_idx: segIdx, tk_idx: tkIdx }) });
+            const data = await r.json();
+            if (data.segments) state.segments = data.segments;
+            if (data.mic_pitch) state.micPitch = data.mic_pitch;
+            updateChart();
+            refreshTakeList();
+            updateButtons();
+        } catch (e) { alert(e.message); }
+    }
+
+    function applyLoadedData(data) {
+        state.fileId = data.file_id;
+        state.filename = data.filename;
+        state.duration = data.duration;
+        state.times = data.times || [];
+        state.musicPitch = data.music_pitch || [];
+        state.micPitch = data.mic_pitch || state.times.map(function() { return 0; });
+        state.segments = data.segments || [];
+        state.sepDone = false;
+        state.markStart = null;
+        state.markEnd = null;
+        state.sectionDone = false;
+        state.markingStep = 0;
+        state.xMin = 0;
+        state.xMax = Math.max(state.duration, 60);
+        state.playMode = 'full';
+        state.currentTime = null;
+        state.pitchErrorSpans = [];
+        state.silenceErrorSpans = [];
+        fileLabel.textContent = state.filename + '  ·  ' + state.duration.toFixed(1) + 's';
+        sepStatus.textContent = '';
+        sepStatus.classList.remove('done');
+        scoreBasisLabel.textContent = '채점 기준: 음원 전체 피치';
+        btnModeFull.style.background = 'var(--btn-vocal)';
+        btnModeFull.style.color = '#fff';
+        btnModeInstr.style.background = 'var(--card)';
+        btnModeInstr.style.color = 'var(--t-mid)';
+        btnModeVocal.style.background = 'var(--card)';
+        btnModeVocal.style.color = 'var(--t-mid)';
+        sectionOverlay.style.display = 'none';
+        secLabel.textContent = '전체 모드';
+        btnMark.textContent = '✂ 구간';
+        btnMark.style.background = '';
+        updateChart();
+        refreshTakeList();
+        updateButtons();
+    }
+
+    function buildChart() {
+        const ctx = document.getElementById('pitchChart').getContext('2d');
+        state.chart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [
+                    { label: 'Guide (원곡보컬)', data: [], borderColor: '#64d8f8', backgroundColor: 'transparent', fill: false, tension: 0, pointRadius: 0 },
+                    { label: 'My Voice', data: [], borderColor: '#ff7eb3', backgroundColor: 'transparent', fill: false, tension: 0, pointRadius: 0 },
+                    { label: '현재 시점', data: [], borderColor: '#ffe066', borderWidth: 2, backgroundColor: 'transparent', fill: false, tension: 0, pointRadius: 0 },
+                    { label: '구간 가이드', data: [], borderColor: '#00e5ff', borderWidth: 2, backgroundColor: 'transparent', fill: false, tension: 0, pointRadius: 0 }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: false,
+                scales: {
+                    x: {
+                        type: 'linear',
+                        min: 0,
+                        max: 60,
+                        title: { display: true, text: 'Time (s)', color: '#b0bcd8' },
+                        grid: { color: '#2a3050' },
+                        ticks: { color: '#b0bcd8' }
+                    },
+                    y: {
+                        min: 0,
+                        max: 600,
+                        title: { display: true, text: 'Freq (Hz)', color: '#b0bcd8' },
+                        grid: { color: '#2a3050' },
+                        ticks: { color: '#b0bcd8' }
+                    }
+                },
+                plugins: {
+                    legend: { labels: { color: '#fff' } },
+                    annotation: { annotations: {} }
+                },
+                onClick: function(evt, elements) {
+                    if (!state.chart || !state.times.length) return;
+                    const x = state.chart.scales.x.getValueForPixel(evt.x);
+                    if (x == null || x < 0 || x > state.duration) return;
+                    if (evt.native?.button === 2) {
+                        if (state.sectionDone && state.markStart <= x && x <= state.markEnd) clearMarks();
+                        return;
+                    }
+                    if (state.markingStep === 1) {
+                        state.markStart = (state.guideX != null ? state.guideX : x);
+                        state.markingStep = 2;
+                        state.guideX = state.guideX != null ? state.guideX : (state.xMin + state.xMax) / 2;
+                        secLabel.textContent = '시작 ' + state.markStart.toFixed(2) + 's\n실선을 움직여 끝점에서 클릭';
+                        updateChart();
+                        return;
+                    }
+                    if (state.markingStep === 2) {
+                        var endX = (state.guideX != null ? state.guideX : x);
+                        let a = state.markStart, b = endX;
+                        if (b < a) { a = endX; b = state.markStart; state.markStart = a; }
+                        state.markEnd = b;
+                        state.markingStep = 0;
+                        state.guideX = null;
+                        state.sectionDone = true;
+                        ensureMicDevicesPopulated().then(function() {});
+                        btnMark.textContent = '✂ 구간';
+                        btnMark.style.background = '';
+                        const dur = (b - a).toFixed(2);
+                        secLabel.textContent = '시작 ' + a.toFixed(2) + 's\n끝 ' + b.toFixed(2) + 's\n길이 ' + dur + 's';
+                        state.xMin = a;
+                        state.xMax = b;
+                        updateChart();
+                        updateButtons();
+                        return;
+                    }
+                }
+            }
+        });
+        document.getElementById('pitchChart').oncontextmenu = function(e) { e.preventDefault(); };
+        var chartCanvas = document.getElementById('pitchChart');
+        if (chartCanvas) {
+            chartCanvas.addEventListener('mousemove', function(evt) {
+                if (state.markingStep !== 1 && state.markingStep !== 2 || !state.chart) return;
+                var rect = chartCanvas.getBoundingClientRect();
+                var x = evt.clientX - rect.left;
+                var val = state.chart.scales.x.getValueForPixel(x);
+                if (val != null && !isNaN(val)) {
+                    var v = Math.max(0, Math.min(state.duration, val));
+                    if (state.guideX === null || Math.abs(state.guideX - v) > 0.05) {
+                        state.guideX = v;
+                        updateChart();
+                    }
+                }
+            });
+            chartCanvas.addEventListener('mouseleave', function() {
+                if (state.markingStep === 1 || state.markingStep === 2) {
+                    state.guideX = null;
+                    updateChart();
+                }
+            });
+        }
+    }
+
+    function clearMarks() {
+        if (state.isPlaying) stopPlayback();
+        state.markStart = null;
+        state.markEnd = null;
+        state.sectionDone = false;
+        state.markingStep = 0;
+        state.guideX = null;
+        sectionOverlay.style.display = 'none';
+        secLabel.textContent = '전체 모드';
+        btnMark.textContent = '✂ 구간';
+        btnMark.style.background = '';
+        state.xMin = 0;
+        state.xMax = Math.max(state.duration, 60);
+        updateChart();
+        updateButtons();
+    }
+
+    btnMark.onclick = function() {
+        if (state.markingStep === 1) {
+            state.markingStep = 0;
+            state.guideX = null;
+            btnMark.textContent = '✂ 구간';
+            btnMark.style.background = '';
+            secLabel.textContent = state.sectionDone ? ('시작 ' + state.markStart.toFixed(2) + 's\n끝 ' + state.markEnd.toFixed(2) + 's') : '전체 모드';
+            updateChart();
+            return;
+        }
+        state.markingStep = 1;
+        state.guideX = (state.xMin + state.xMax) / 2;
+        btnMark.textContent = '✂ 지정취소';
+        btnMark.style.background = '#b04000';
+        secLabel.textContent = '실선을 움직여 시작점에서 클릭';
+        updateChart();
+    };
+    btnClear.onclick = clearMarks;
+
+    function scrollViewToCurrent() {
+        if (state.currentTime == null) return;
+        const win = state.xMax - state.xMin;
+        if (state.currentTime < state.xMin || state.currentTime > state.xMax) {
+            state.xMin = Math.max(0, state.currentTime - win * 0.3);
+            state.xMax = Math.min(state.duration, state.xMin + win);
+            if (state.xMax - state.xMin < win) state.xMin = Math.max(0, state.xMax - win);
+        }
+    }
+
+    function updateChart() {
+        if (!state.chart) return;
+        const t = state.times;
+        const guide = state.musicPitch;
+        let micDisplay = state.micPitch.length ? state.micPitch.slice() : guide.map(function() { return null; });
+        if (state.realtimeTimes && state.realtimeTimes.length && state.realtimeMicPitch && state.realtimeMicPitch.length) {
+            var rt = state.realtimeTimes, rp = state.realtimeMicPitch;
+            var t0 = rt[0], t1 = rt[rt.length - 1];
+            for (var i = 0; i < t.length; i++) {
+                if (t[i] >= t0 && t[i] <= t1) {
+                    var j = 0;
+                    while (j < rt.length - 1 && rt[j + 1] < t[i]) j++;
+                    var frac = rt[j + 1] === rt[j] ? 0 : (t[i] - rt[j]) / (rt[j + 1] - rt[j]);
+                    micDisplay[i] = rp[j] + frac * (rp[j + 1] - rp[j]);
+                }
+            }
+        }
+        state.chart.data.labels = t;
+        state.chart.data.datasets[0].data = t.map(function(x, i) { return { x: x, y: guide[i] || 0 }; });
+        state.chart.data.datasets[1].data = t.map(function(x, i) { return { x: x, y: micDisplay[i] }; });
+        if (state.currentTime != null) {
+            state.chart.data.datasets[2].data = [{ x: state.currentTime, y: 0 }, { x: state.currentTime, y: 600 }];
+            state.chart.data.datasets[2].hidden = false;
+        } else {
+            state.chart.data.datasets[2].data = [];
+            state.chart.data.datasets[2].hidden = true;
+        }
+        var inMarking = state.markingStep === 1 || state.markingStep === 2;
+        if (inMarking && state.guideX != null) {
+            state.chart.data.datasets[3].data = [{ x: state.guideX, y: 0 }, { x: state.guideX, y: 600 }];
+            state.chart.data.datasets[3].hidden = false;
+        } else {
+            state.chart.data.datasets[3].data = [];
+            state.chart.data.datasets[3].hidden = true;
+        }
+        var ann = {};
+        if (state.markingStep === 2 && state.markStart != null) {
+            ann.sectionStartFix = { type: 'line', xMin: state.markStart, xMax: state.markStart, yMin: 0, yMax: 600, borderColor: '#ffe066', borderWidth: 2, borderDash: [4, 2] };
+        }
+        var pitchSpans = (state.pitchErrorSpans || []).concat(state.realtimePitchErrorSpans || []);
+        var silenceSpans = (state.silenceErrorSpans || []).concat(state.realtimeSilenceErrorSpans || []);
+        pitchSpans.forEach(function(span, i) {
+            ann['p' + i] = { type: 'box', xMin: span[0], xMax: span[1], yMin: 0, yMax: 600, backgroundColor: 'rgba(255, 68, 68, 0.25)', borderColor: 'rgba(255, 68, 68, 0.5)', borderWidth: 1 };
+        });
+        silenceSpans.forEach(function(span, i) {
+            ann['s' + i] = { type: 'box', xMin: span[0], xMax: span[1], yMin: 0, yMax: 600, backgroundColor: 'rgba(255, 165, 0, 0.2)', borderColor: 'rgba(255, 165, 0, 0.6)', borderWidth: 1 };
+        });
+        state.chart.options.plugins.annotation.annotations = ann;
+        var scaleMin = state.xMin, scaleMax = state.xMax;
+        if (state.sectionDone && state.markStart != null && state.markEnd != null) {
+            scaleMin = Math.min(scaleMin, state.markStart);
+            scaleMax = Math.max(scaleMax, state.markEnd);
+            if (state.xMin > scaleMin || state.xMax < scaleMax) {
+                state.xMin = scaleMin;
+                state.xMax = scaleMax;
+            }
+        }
+        state.chart.options.scales.x.min = scaleMin;
+        state.chart.options.scales.x.max = scaleMax;
+        state.chart.update('none');
+        updateSectionOverlay();
+    }
+
+    zoomIn.onclick = function() {
+        const mid = (state.xMin + state.xMax) / 2;
+        const half = (state.xMax - state.xMin) * 0.3;
+        state.xMin = Math.max(0, mid - half);
+        state.xMax = Math.min(state.duration, mid + half);
+        updateChart();
+    };
+    zoomOut.onclick = function() {
+        const mid = (state.xMin + state.xMax) / 2;
+        const half = (state.xMax - state.xMin) / 0.6;
+        state.xMin = Math.max(0, mid - half);
+        state.xMax = Math.min(state.duration, mid + half);
+        updateChart();
+    };
+    zoomReset.onclick = function() {
+        if (state.sectionDone && state.markStart != null && state.markEnd != null) {
+            clearMarks();
+        } else {
+            state.xMin = 0;
+            state.xMax = Math.max(state.duration, 60);
+            updateChart();
+        }
+    };
+
+    fileInput.onchange = async function() {
+        const file = fileInput.files[0];
+        if (!file) return;
+        setStatus('로드 중…', '#ffe066');
+        const fd = new FormData();
+        fd.append('file', file);
+        try {
+            const r = await fetch('api/upload', { method: 'POST', body: fd });
+            const data = await r.json();
+            if (!r.ok) throw new Error(data.error || '업로드 실패');
+            applyLoadedData(data);
+            await runVocalSeparationAndWait();
+            fetch('api/segments/' + data.file_id).then(function(r) { return r.json(); }).then(function(d) {
+                if (d.segments && d.segments.length) { state.segments = d.segments; state.micPitch = d.mic_pitch || state.micPitch; updateChart(); refreshTakeList(); updateButtons(); }
+            }).catch(function() {});
+        } catch (e) {
+            setStatus('● Error', '#ff4444');
+            hideSepOverlay();
+            alert(e.message);
+        }
+    };
+
+    btnYoutube.onclick = function() { ytModal.classList.add('show'); ytUrl.value = ''; ytMsg.textContent = ''; ytUrl.focus(); };
+    ytCancel.onclick = function() { ytModal.classList.remove('show'); };
+    ytDownload.onclick = async function() {
+        const url = ytUrl.value.trim();
+        if (!url) { ytMsg.textContent = 'URL을 입력해주세요.'; return; }
+        ytMsg.textContent = '다운로드 중… (잠시 기다려주세요)';
+        ytDownload.disabled = true;
+        try {
+            const r = await fetch('api/youtube', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+            const data = await r.json();
+            if (!r.ok) throw new Error(data.error || '다운로드 실패');
+            applyLoadedData(data);
+            ytModal.classList.remove('show');
+            await runVocalSeparationAndWait();
+            setStatus('● 준비 완료', '#7effc4');
+        } catch (e) {
+            ytMsg.textContent = e.message;
+            hideSepOverlay();
+        }
+        ytDownload.disabled = false;
+    };
+    ytUrl.addEventListener('keydown', function(e) { if (e.key === 'Enter') ytDownload.click(); });
+
+    btnModeFull.onclick = function() {
+        state.playMode = 'full';
+        btnModeFull.style.background = 'var(--btn-vocal)'; btnModeFull.style.color = '#fff';
+        btnModeInstr.style.background = 'var(--card)'; btnModeInstr.style.color = 'var(--t-mid)';
+        btnModeVocal.style.background = 'var(--card)'; btnModeVocal.style.color = 'var(--t-mid)';
+    };
+    btnModeInstr.onclick = function() {
+        if (!state.sepDone) { alert('보컬 분리가 완료되지 않았습니다. 반주만 재생을 사용할 수 없습니다.'); return; }
+        state.playMode = 'instr';
+        btnModeInstr.style.background = 'var(--btn-vocal)'; btnModeInstr.style.color = '#fff';
+        btnModeFull.style.background = 'var(--card)'; btnModeFull.style.color = 'var(--t-mid)';
+        btnModeVocal.style.background = 'var(--card)'; btnModeVocal.style.color = 'var(--t-mid)';
+    };
+    btnModeVocal.onclick = function() {
+        if (!state.sepDone) { alert('보컬 분리가 완료되지 않았습니다. 보컬만 재생을 사용할 수 없습니다.'); return; }
+        state.playMode = 'vocal';
+        btnModeVocal.style.background = 'var(--btn-vocal)'; btnModeVocal.style.color = '#fff';
+        btnModeFull.style.background = 'var(--card)'; btnModeFull.style.color = 'var(--t-mid)';
+        btnModeInstr.style.background = 'var(--card)'; btnModeInstr.style.color = 'var(--t-mid)';
+    };
+
+    function showSepOverlay(msg) {
+        var el = document.getElementById('sepOverlay');
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'sepOverlay';
+            el.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.75);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:2000;color:#ffe066;font-size:1.2rem;';
+            el.innerHTML = '<div style="margin-bottom:12px;">음원 처리 중</div><div id="sepOverlayMsg" style="font-weight:bold;"></div>';
+            document.body.appendChild(el);
+        }
+        document.getElementById('sepOverlayMsg').textContent = msg || '⏳ 보컬 분리 중… (수 분 소요, 잠시 기다려 주세요 ☕)';
+        el.style.display = 'flex';
+    }
+    function hideSepOverlay() {
+        var el = document.getElementById('sepOverlay');
+        if (el) el.style.display = 'none';
+    }
+
+    async function runVocalSeparationAndWait() {
+        if (!state.fileId) return;
+        if (SKIP_VOCAL_SEP_FOR_TEST) {
+            setStatus('● 준비 완료 (보컬 분리 생략·테스트)', '#7effc4');
+            return;
+        }
+        showSepOverlay('⏳ 보컬 분리 중… (수 분 소요, 잠시 기다려 주세요 ☕)');
+        try {
+            var r = await fetch('api/separate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_id: state.fileId }) });
+            var data = await r.json();
+            if (!r.ok) {
+                if (data.error && data.error.indexOf('이미 보컬 분리') >= 0) {
+                    state.sepDone = true;
+                    if (data.music_pitch) state.musicPitch = data.music_pitch;
+                    sepStatus.textContent = '✅ 보컬 분리 완료';
+                    sepStatus.classList.add('done');
+                    scoreBasisLabel.textContent = '채점 기준: 원곡 보컬 피치 (분리 완료)';
+                    updateChart();
+                    updateButtons();
+                    setStatus('● 준비 완료', '#7effc4');
+                    hideSepOverlay();
+                    return;
+                }
+                throw new Error(data.error || '보컬 분리 시작 실패');
+            }
+            while (true) {
+                await new Promise(function(ok) { setTimeout(ok, 2000); });
+                r = await fetch('api/separate/status/' + state.fileId);
+                data = await r.json();
+                if (data.status === 'done') {
+                    state.sepDone = true;
+                    if (data.music_pitch) state.musicPitch = data.music_pitch;
+                    sepStatus.textContent = '✅ 보컬 분리 완료 — 반주만/보컬만 모드 사용 가능';
+                    sepStatus.classList.add('done');
+                    scoreBasisLabel.textContent = '채점 기준: 원곡 보컬 피치 (분리 완료)';
+                    updateChart();
+                    updateButtons();
+                    setStatus('● 준비 완료 — 녹음·채점을 시작하세요', '#7effc4');
+                    btnModeInstr.style.background = 'var(--btn-vocal)';
+                    btnModeInstr.style.color = '#fff';
+                    btnModeFull.style.background = 'var(--card)';
+                    btnModeFull.style.color = 'var(--t-mid)';
+                    btnModeVocal.style.background = 'var(--card)';
+                    btnModeVocal.style.color = 'var(--t-mid)';
+                    state.playMode = 'instr';
+                    break;
+                } else if (data.status === 'failed') {
+                    sepStatus.textContent = '❌ 보컬 분리 실패 — 음원 전체 피치로 채점';
+                    scoreBasisLabel.textContent = '채점 기준: 음원 전체 피치';
+                    setStatus('● 준비 완료 (보컬 미분리)', '#7effc4');
+                    if (data.error) alert('보컬 분리 실패: ' + data.error);
+                    break;
+                }
+            }
+        } catch (e) {
+            sepStatus.textContent = '❌ 보컬 분리 실패';
+            setStatus('● Error', '#ff4444');
+            alert(e.message);
+        }
+        hideSepOverlay();
+        updateButtons();
+    }
+
+    audioEl.addEventListener('timeupdate', function() {
+        timeLabel.textContent = audioEl.currentTime.toFixed(2) + ' s';
+        state.currentTime = state.playbackStart + audioEl.currentTime;
+        scrollViewToCurrent();
+        updateChart();
+    });
+    function stopPlayback() {
+        if (takePlayTimeoutId) { clearTimeout(takePlayTimeoutId); takePlayTimeoutId = null; }
+        audioEl.pause();
+        audioEl.removeAttribute('src');
+        audioEl.load();
+        state.isPlaying = false;
+        state.playingTake = false;
+        state.currentTime = null;
+        state.playbackStart = 0;
+        btnPlay.textContent = (state.sectionDone ? '▶ 구간재생' : '▶ 재생');
+        btnPlay.classList.remove('btn-playing');
+        setStatus('● 준비 완료', '#7effc4');
+        updateChart();
+        refreshTakeList();
+        updateButtons();
+    }
+
+    var levelMeterRafId = null;
+    var levelMeterCtx = null;
+    var levelMeterMusicAnalyser = null;
+    function startInputLevelMeter(stream, audioElement) {
+        if (!inputLevelMicFill || !inputLevelMusicFill) return;
+        try {
+            var ctx = levelMeterCtx;
+            if (!ctx) {
+                ctx = new (window.AudioContext || window.webkitAudioContext)();
+                levelMeterCtx = ctx;
+            }
+            var analyserMic = ctx.createAnalyser();
+            analyserMic.fftSize = 256;
+            analyserMic.smoothingTimeConstant = 0.6;
+            var srcMic = ctx.createMediaStreamSource(stream);
+            srcMic.connect(analyserMic);
+            // 일부 브라우저는 destination까지 연결해야 마이크 스트림이 처리됨. 소리는 안 나오게 gain=0
+            var silentGain = ctx.createGain();
+            silentGain.gain.value = 0;
+            srcMic.connect(silentGain);
+            silentGain.connect(ctx.destination);
+            if (!levelMeterMusicAnalyser && audioElement) {
+                try {
+                    var am = ctx.createAnalyser();
+                    am.fftSize = 256;
+                    am.smoothingTimeConstant = 0.6;
+                    var srcMus = ctx.createMediaElementSource(audioElement);
+                    srcMus.connect(am);
+                    am.connect(ctx.destination);
+                    levelMeterMusicAnalyser = am;
+                } catch (e) {}
+            }
+            var bufMic = new Uint8Array(analyserMic.frequencyBinCount);
+            var bufMus = levelMeterMusicAnalyser ? new Uint8Array(levelMeterMusicAnalyser.frequencyBinCount) : null;
+            var amMus = levelMeterMusicAnalyser;
+            function tick() {
+                if (!state.isRecording) {
+                    if (inputLevelMicFill) inputLevelMicFill.style.height = '0%';
+                    if (inputLevelMusicFill) inputLevelMusicFill.style.height = '0%';
+                    levelMeterRafId = null;
+                    return;
+                }
+                analyserMic.getByteFrequencyData(bufMic);
+                var sumMic = 0;
+                for (var i = 0; i < bufMic.length; i++) sumMic += bufMic[i];
+                var lvMic = Math.min(100, (sumMic / bufMic.length) * 2);
+                if (inputLevelMicFill) inputLevelMicFill.style.height = lvMic + '%';
+                var lvMus = 0;
+                if (bufMus && amMus) {
+                    amMus.getByteFrequencyData(bufMus);
+                    for (var j = 0; j < bufMus.length; j++) lvMus += bufMus[j];
+                    lvMus = (lvMus / bufMus.length) * 0.35;
+                    lvMus = Math.min(100, Math.round(lvMus));
+                }
+                if (inputLevelMusicFill) inputLevelMusicFill.style.height = lvMus + '%';
+                levelMeterRafId = requestAnimationFrame(tick);
+            }
+            ctx.resume().then(function() { levelMeterRafId = requestAnimationFrame(tick); }).catch(function() {});
+        } catch (e) {}
+    }
+    function stopInputLevelMeter() {
+        if (levelMeterRafId != null) { cancelAnimationFrame(levelMeterRafId); levelMeterRafId = null; }
+        if (inputLevelMicFill) inputLevelMicFill.style.height = '0%';
+        if (inputLevelMusicFill) inputLevelMusicFill.style.height = '0%';
+        levelMeterCtx = null;
+    }
+    audioEl.addEventListener('ended', function() {
+        state.isPlaying = false;
+        state.playingTake = false;
+        state.currentTime = null;
+        state.playbackStart = 0;
+        btnPlay.textContent = (state.sectionDone ? '▶ 구간재생' : '▶ 재생');
+        btnPlay.classList.remove('btn-playing');
+        setStatus('● 준비 완료', '#7effc4');
+        updateChart();
+        refreshTakeList();
+        updateButtons();
+    });
+
+    btnPlay.onclick = function() {
+        if (state.isPlaying) {
+            stopPlayback();
+            return;
+        }
+        if (!state.fileId) return;
+        let url = 'api/play/' + state.fileId + '?t=' + Date.now();
+        if (state.playMode === 'instr' && state.sepDone) url += '&mode=instr';
+        if (state.playMode === 'vocal' && state.sepDone) url += '&mode=vocal';
+        if (state.sectionDone && state.markStart != null && state.markEnd != null) {
+            url += '&start=' + state.markStart + '&end=' + state.markEnd;
+        }
+        state.playbackStart = (state.sectionDone && state.markStart != null) ? state.markStart : 0;
+        state.playingTake = false;
+        applyVolume();
+        audioEl.src = url;
+        audioEl.play().catch(function(e) { alert('재생 실패: ' + e.message); });
+        state.isPlaying = true;
+        btnPlay.textContent = '⏹ 정지';
+        btnPlay.classList.add('btn-playing');
+        setStatus('▶ 재생 중', '#7effc4');
+    };
+
+    btnRec.onclick = async function() {
+        if (state.isRecording) {
+            if (state.recorder && state.recorder.state === 'recording') {
+                if (state.recorder.requestData) state.recorder.requestData();
+                setTimeout(function() { state.recorder.stop(); }, 150);
+            }
+            return;
+        }
+        if (!state.fileId) return;
+        if (state.sectionDone && state.markStart != null && state.markEnd != null) {
+            startSectionRecord();
+            return;
+        }
+        startFullRecord();
+    };
+
+    function startSectionRecord() {
+        var len = state.markEnd - state.markStart;
+        var count = 5;
+        var countEl = document.createElement('div');
+        countEl.id = 'countdownOverlay';
+        countEl.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;z-index:2000;font-size:72px;font-weight:bold;color:#ffe066;';
+        document.body.appendChild(countEl);
+        function tick() {
+            if (count > 0) {
+                countEl.textContent = count;
+                count--;
+                setTimeout(tick, 1000);
+            } else {
+                document.body.removeChild(countEl);
+                doSectionRecord();
+            }
+        }
+        tick();
+    }
+
+    async function processChunkQueue() {
+        if (state.chunkQueueProcessing || !state.recChunkQueue.length || state.recordChunkAbort) return;
+        state.chunkQueueProcessing = true;
+        while (state.recChunkQueue.length && state.isRecording && !state.recordChunkAbort) {
+            var item = state.recChunkQueue.shift();
+            var fd = new FormData();
+            fd.append('file_id', state.fileId);
+            fd.append('start', state.markStart);
+            fd.append('chunk_index', item.index);
+            fd.append('format', 'webm');
+            fd.append('recording', item.blob, 'chunk.webm');
+            try {
+                var r = await fetch('api/record_chunk', { method: 'POST', body: fd });
+                var data = await r.json().catch(function() { return {}; });
+                if (data.code === 'file_not_found') {
+                    state.recordChunkAbort = true;
+                    setStatus('● Error', '#ff4444');
+                    alert(data.error || '파일이 서버에 없습니다. 페이지를 새로 고친 뒤 파일을 다시 불러와 주세요.');
+                    break;
+                }
+                if (r.ok && data.pitch && data.times && data.times.length) {
+                    state.realtimeTimes = state.realtimeTimes.concat(data.times);
+                    state.realtimeMicPitch = state.realtimeMicPitch.concat(data.pitch);
+                    if (data.pitch_error_spans && data.pitch_error_spans.length) state.realtimePitchErrorSpans = state.realtimePitchErrorSpans.concat(data.pitch_error_spans);
+                    if (data.silence_error_spans && data.silence_error_spans.length) state.realtimeSilenceErrorSpans = state.realtimeSilenceErrorSpans.concat(data.silence_error_spans);
+                    updateChart();
+                }
+            } catch (err) {}
+        }
+        state.chunkQueueProcessing = false;
+    }
+
+    async function doSectionRecord() {
+        var start = state.markStart, end = state.markEnd, len = end - start;
+        try {
+            state.recordChunkAbort = false;
+            state.realtimeTimes = [];
+            state.realtimeMicPitch = [];
+            state.realtimePitchErrorSpans = [];
+            state.realtimeSilenceErrorSpans = [];
+            state.realtimeChunkIndex = 0;
+            state.recChunkQueue = [];
+            await ensureMicDevicesPopulated();
+            if (micDevice.options.length > 1 && !micDevice.value) {
+                setStatus('마이크를 선택한 뒤 다시 [구간 녹음]을 눌러 주세요.', '#ffe066');
+                return;
+            }
+            var audioOpt = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+            if (micDevice.value) audioOpt.deviceId = { exact: micDevice.value };
+            state.stream = await navigator.mediaDevices.getUserMedia({ audio: audioOpt });
+            if (!state.stream.getAudioTracks().length) {
+                setStatus('● 마이크 트랙 없음', '#ff4444');
+                alert('마이크에 접근할 수 없습니다. 브라우저에서 마이크 권한을 허용하고, 기본 입력 장치가 올바른지 확인해 주세요.');
+                return;
+            }
+            var recOpt = {};
+            if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) recOpt.mimeType = 'audio/webm;codecs=opus';
+            recOpt.audioBitsPerSecond = 128000;
+            state.recorder = new MediaRecorder(state.stream, recOpt);
+            state.recChunks = [];
+            state.recorder.ondataavailable = function(e) {
+                if (e.data && e.data.size >= 2000) {
+                    state.recChunks.push(e.data);
+                    state.recChunkQueue.push({ blob: e.data, index: state.realtimeChunkIndex++ });
+                    processChunkQueue();
+                } else if (e.data && e.data.size) {
+                    state.recChunks.push(e.data);
+                }
+            };
+            state.recorder.onstop = function() {
+                state.isRecording = false;
+                stopInputLevelMeter();
+                state.currentTime = null;
+                state.playbackStart = 0;
+                document.body.classList.remove('recording');
+                btnRec.textContent = state.sectionDone ? '● 구간녹음' : '● 녹음';
+                state.stream.getTracks().forEach(function(t) { t.stop(); });
+                state.realtimeTimes = [];
+                state.realtimeMicPitch = [];
+                state.realtimePitchErrorSpans = [];
+                state.realtimeSilenceErrorSpans = [];
+                var mime = state.recorder.mimeType || 'audio/webm';
+                var recChunksCopy = state.recChunks.slice();
+                setTimeout(async function() {
+                    var blob = new Blob(recChunksCopy, { type: mime });
+                    if (blob.size < 1000) {
+                        setStatus('● 녹음 없음', '#ff4444');
+                        alert('녹음된 소리가 없습니다.\n\n마이크 권한을 허용했는지, 올바른 마이크를 선택했는지 확인해 주세요.');
+                        updateChart();
+                        updateButtons();
+                        return;
+                    }
+                    var saveIt = confirm('이 녹음을 테이크로 저장할까요?\n\n녹음 크기: ' + (blob.size / 1024).toFixed(1) + ' KB\n\n[확인] 저장  [취소] 버리기');
+                    if (!saveIt) {
+                        updateChart();
+                        updateButtons();
+                        setStatus('● 녹음 버림', '#aaa');
+                        return;
+                    }
+                    var fd = new FormData();
+                fd.append('file_id', state.fileId);
+                fd.append('start', start);
+                fd.append('end', end);
+                fd.append('mode', state.playMode || 'full');
+                fd.append('format', mime.indexOf('webm') >= 0 ? 'webm' : 'wav');
+                fd.append('stereo', (document.getElementById('chkSaveStereo') && document.getElementById('chkSaveStereo').checked) ? '1' : '0');
+                fd.append('input_mix', state.inputMix);
+                fd.append('recording', blob, mime.indexOf('webm') >= 0 ? 'rec.webm' : 'rec.wav');
+                try {
+                    setStatus('전체 반영 중…', '#ffe066');
+                    var r = await fetch('api/record', { method: 'POST', body: fd });
+                    var data = await r.json().catch(function() { return {}; });
+                    if (!r.ok) throw new Error(data.error || '저장 실패');
+                    state.segments = data.segments || state.segments;
+                    state.micPitch = data.mic_pitch || state.micPitch;
+                    if (data.score != null) {
+                        scoreLabel.textContent = data.score;
+                        scoreLabel.style.color = data.score >= 80 ? '#7effc4' : (data.score >= 55 ? '#ffe066' : '#ff4444');
+                        scoreBar.style.width = data.score + '%';
+                        if (data.score_detail) detailLabel.textContent = '음정 −' + data.score_detail.pitch_deduct + '점  묵음 −' + data.score_detail.silence_deduct + '점';
+                    }
+                    state.pitchErrorSpans = data.pitch_error_spans || [];
+                    state.silenceErrorSpans = data.silence_error_spans || [];
+                    updateChart();
+                    refreshTakeList();
+                    updateButtons();
+                    setStatus('● 녹음 완료  ·  테이크로 저장됨', '#7effc4');
+                } catch (err) {
+                    setStatus('● Error', '#ff4444');
+                    alert(err.message);
+                    updateChart();
+                    updateButtons();
+                }
+                }, 500);
+            };
+            state.playbackStart = start;
+            state.recorder.start(500);
+            state.isRecording = true;
+            document.body.classList.add('recording');
+            btnRec.textContent = '■ 중단';
+            setStatus('● REC', '#ff4444');
+            state.playingTake = false;
+            applyVolume();
+            audioEl.src = 'api/play/' + state.fileId + '?start=' + start + '&end=' + end + '&t=' + Date.now();
+            if (state.playMode === 'instr' && state.sepDone) audioEl.src += '&mode=instr';
+            if (state.playMode === 'vocal' && state.sepDone) audioEl.src += '&mode=vocal';
+            audioEl.currentTime = 0;
+            audioEl.play().catch(function() {});
+            startInputLevelMeter(state.stream, audioEl);
+            setTimeout(function() {
+                if (state.recorder && state.recorder.state === 'recording') {
+                    if (state.recorder.requestData) state.recorder.requestData();
+                    setTimeout(function() { state.recorder.stop(); audioEl.pause(); }, 150);
+                } else {
+                    audioEl.pause();
+                }
+            }, len * 1000 + 500);
+        } catch (e) {
+            alert('마이크 접근이 필요합니다: ' + e.message);
+        }
+    }
+
+    function startFullRecord() {
+        ensureMicDevicesPopulated().then(function() {
+        var audioOpt = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+        if (micDevice.value) audioOpt.deviceId = { exact: micDevice.value };
+        navigator.mediaDevices.getUserMedia({ audio: audioOpt }).then(function(stream) {
+            state.stream = stream;
+            var recOpt = {};
+            if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) recOpt.mimeType = 'audio/webm;codecs=opus';
+            recOpt.audioBitsPerSecond = 128000;
+            state.recorder = new MediaRecorder(stream, recOpt);
+            state.recChunks = [];
+            state.recorder.ondataavailable = function(e) { if (e.data.size) state.recChunks.push(e.data); };
+            state.recorder.onstop = function() {
+                state.isRecording = false;
+                document.body.classList.remove('recording');
+                btnRec.textContent = '● 녹음';
+                var mime = state.recorder.mimeType || 'audio/webm';
+                state.recBlob = new Blob(state.recChunks, { type: mime });
+                state.recFormat = mime.indexOf('webm') >= 0 ? 'webm' : 'wav';
+                state.stream.getTracks().forEach(function(t) { t.stop(); });
+                setStatus('● 녹음 완료  ·  [채점하기]를 눌러주세요', '#7effc4');
+            };
+            state.recorder.start();
+            state.isRecording = true;
+            document.body.classList.add('recording');
+            btnRec.textContent = '■ 중단';
+            setStatus('● REC', '#ff4444');
+        }).catch(function(e) { alert('마이크 접근: ' + e.message); });
+        });
+    }
+
+    btnScore.onclick = async function() {
+        if (!state.fileId) return;
+        if (state.sectionDone && (state.segments || []).length > 0) {
+            setStatus('⏳ 채점 중…', '#ffe066');
+            let url = 'api/score_current?file_id=' + state.fileId;
+            if (state.markStart != null && state.markEnd != null) url += '&start=' + state.markStart + '&end=' + state.markEnd;
+            try {
+                const r = await fetch(url);
+                const data = await r.json();
+                if (!r.ok) throw new Error(data.error || '채점 실패');
+                const score = data.total;
+                scoreLabel.textContent = score;
+                scoreLabel.style.color = score >= 80 ? '#7effc4' : (score >= 55 ? '#ffe066' : '#ff4444');
+                scoreBar.style.width = score + '%';
+                detailLabel.textContent = '음정 −' + data.pitch_deduct + '점  묵음 −' + data.silence_deduct + '점  틀린 구간 ' + (data.error_spans ? data.error_spans.length : 0) + '곳';
+                state.pitchErrorSpans = data.pitch_error_spans || [];
+                state.silenceErrorSpans = data.silence_error_spans || [];
+                updateChart();
+                setStatus('● 채점 완료', '#7effc4');
+            } catch (e) {
+                setStatus('● Error', '#ff4444');
+                alert(e.message);
+            }
+            return;
+        }
+        if (!state.recBlob) {
+            alert('먼저 녹음을 하거나, 구간 지정 후 구간녹음을 해주세요.');
+            return;
+        }
+        setStatus('⏳ 채점 중…', '#ffe066');
+        const fd = new FormData();
+        fd.append('file_id', state.fileId);
+        fd.append('format', state.recFormat || 'webm');
+        fd.append('recording', state.recBlob, state.recFormat === 'wav' ? 'rec.wav' : 'rec.webm');
+        try {
+            const r = await fetch('api/score', { method: 'POST', body: fd });
+            const data = await r.json();
+            if (!r.ok) throw new Error(data.error || '채점 실패');
+            const score = data.total;
+            scoreLabel.textContent = score;
+            scoreLabel.style.color = score >= 80 ? '#7effc4' : (score >= 55 ? '#ffe066' : '#ff4444');
+            scoreBar.style.width = score + '%';
+            detailLabel.textContent = [
+                '음정 오류 ' + data.pitch_errors + ' 프레임  −' + data.pitch_deduct + '점',
+                '묵음 오류 ' + data.silence_errors + ' 프레임  −' + data.silence_deduct + '점',
+                '틀린 구간 ' + (data.error_spans && data.error_spans.length) + '곳'
+            ].join('\n');
+            state.pitchErrorSpans = data.pitch_error_spans || [];
+            state.silenceErrorSpans = data.silence_error_spans || [];
+            updateChart();
+            setStatus('● 채점 완료', '#7effc4');
+        } catch (e) {
+            setStatus('● Error', '#ff4444');
+            alert(e.message);
+        }
+    };
+
+    btnMerge.onclick = function() {
+        if (!state.fileId) return;
+        window.open('api/merge/' + state.fileId, '_blank');
+    };
+
+    btnSave.onclick = function() {
+        if (!state.fileId) return;
+        window.open('api/play/' + state.fileId, '_blank');
+    };
+
+    buildChart();
+    updateButtons();
+})();
+    </script>
+</body>
+</html>

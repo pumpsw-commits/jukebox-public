@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>레코더 조작</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 10px 12px; font-family: 'Malgun Gothic', sans-serif; background: #1a1a1a; color: #e0e0e0; font-size: 13px; min-width: 260px; }
+        .status { margin-bottom: 10px; min-height: 20px; color: #00d2ff; font-size: 12px; }
+        .btns { display: flex; gap: 8px; }
+        .btns button { flex: 1; padding: 10px 14px; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; cursor: pointer; }
+        .btn-start { background: #c00; color: #fff; }
+        .btn-start.recording { background: #500; }
+        .btn-stop { background: #333; color: #f88; }
+        .no-opener { color: #888; font-size: 12px; }
+    </style>
+</head>
+<body>
+<div id="control-root">
+    <div class="status" id="ctrl-status">연결 대기 중…</div>
+    <div class="btns">
+        <button type="button" id="ctrl-start" class="btn-start">⏺ 녹음 시작</button>
+        <button type="button" id="ctrl-stop" class="btn-stop">⏹ 녹음 중지</button>
+    </div>
+</div>
+<div id="no-opener" class="no-opener" style="display:none;">레코더 창을 먼저 열어주세요.</div>
+<script>
+(function() {
+    var statusEl = document.getElementById('ctrl-status');
+    var startBtn = document.getElementById('ctrl-start');
+    var stopBtn = document.getElementById('ctrl-stop');
+    var root = document.getElementById('control-root');
+    var noOpener = document.getElementById('no-opener');
+
+    function hasOpener() {
+        return window.opener && !window.opener.closed;
+    }
+
+    function updateUI(text, isRecording) {
+        if (statusEl) statusEl.textContent = text || '';
+        if (startBtn) {
+            startBtn.style.display = isRecording ? 'none' : 'block';
+            startBtn.classList.toggle('recording', false);
+        }
+        if (stopBtn) {
+            stopBtn.style.display = isRecording ? 'block' : 'none';
+        }
+    }
+
+    window.addEventListener('message', function(e) {
+        if (e.source !== window.opener) return;
+        var d = e.data;
+        if (d && d.type === 'recorder_status') {
+            updateUI(d.text, d.isRecording);
+        }
+    });
+
+    function send(action) {
+        if (!hasOpener()) {
+            root.style.display = 'none';
+            noOpener.style.display = 'block';
+            return;
+        }
+        try {
+            window.opener.postMessage({ type: 'recorder_control', action: action }, '*');
+        } catch (err) {
+            updateUI('연결 끊김', false);
+        }
+    }
+
+    if (startBtn) startBtn.addEventListener('click', function() { send('start'); });
+    if (stopBtn) stopBtn.addEventListener('click', function() { send('stop'); });
+
+    if (!hasOpener()) {
+        root.style.display = 'none';
+        noOpener.style.display = 'block';
+    } else {
+        window.opener.postMessage({ type: 'recorder_control', action: 'ping' }, '*');
+    }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+# Jukebox Python Dependencies
+# Install: pip install -r requirements.txt
+
+# ─── Core (required) ────────────────────────────────
+flask>=2.3
+flask-cors>=4.0
+python-dotenv>=1.0
+requests>=2.31
+
+# ─── Audio processing (required) ────────────────────
+pydub>=0.25
+mutagen>=1.47
+tinytag>=1.10
+numpy>=1.24
+
+# ─── Lyrics search (optional) ───────────────────────
+syncedlyrics>=0.7
+
+# ─── AI provider (at least one required) ────────────
+google-genai>=0.3
+
+# ─── Vocal scorer / recorder (optional) ─────────────
+# These require portaudio system library
+# pyaudio>=0.2
+# sounddevice>=0.4
+# librosa>=0.10
+
+# ─── Vocal separation (optional, heavy) ─────────────
+# demucs>=4.0
+# torch>=2.0
+# torchaudio>=2.0
